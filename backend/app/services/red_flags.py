@@ -15,6 +15,15 @@ class RedFlagRule:
     strictly_do_not: tuple[str, ...]
 
 
+# Общие безопасные действия, пока едет скорая (без лекарств).
+WHILE_WAITING_FOR_AMBULANCE: tuple[str, ...] = (
+    "Не оставайтесь одни: позовите кого-то рядом или позвоните близким.",
+    "Откройте входную дверь и уберите с прохода животных, чтобы бригада быстро вошла.",
+    "Подготовьте список ваших лекарств и аллергий, чтобы показать бригаде (лист «Для врача»).",
+    "Запомните или запишите время, когда начались симптомы.",
+)
+
+
 RED_FLAG_RULES: tuple[RedFlagRule, ...] = (
     RedFlagRule(
         code="ACS_CHEST_PAIN",
@@ -193,5 +202,6 @@ def check_red_flags(text: str) -> dict[str, Any] | None:
                 "emergency_phone": rule.emergency_phone,
                 "immediate_message": rule.immediate_message,
                 "strictly_do_not": list(rule.strictly_do_not),
+                "while_waiting": list(WHILE_WAITING_FOR_AMBULANCE),
             }
     return None

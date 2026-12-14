@@ -10,9 +10,13 @@ DOCKER_SECRET_KEY_PATH = Path("/run/secrets/openrouter_api_key")
 
 
 class Settings(BaseSettings):
-    app_name: str = "МойАнамнез"
+    app_name: str = "Что со мной?"
     app_env: str = "development"
     secret_key: str = "change-me-in-production-32-chars-min"
+
+    # Пароль администратора для /api/v1/settings/llm (ключ OpenRouter и модели).
+    # Пустой или короче 24 символов — админка выключена, настройки меняются только через .env.
+    admin_token: str = ""
 
     # SQLite fallback for local dev/tests if Postgres is not running
     database_url: str = "sqlite:///./medvault_local.db"

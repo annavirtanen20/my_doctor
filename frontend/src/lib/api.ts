@@ -2,7 +2,7 @@ export const API_BASE =
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:8100/api/v1";
 
 export const APP_NAME =
-  process.env.NEXT_PUBLIC_APP_NAME || "МойАнамнез";
+  process.env.NEXT_PUBLIC_APP_NAME || "Что со мной?";
 
 export interface MedicationItem {
   name: string;

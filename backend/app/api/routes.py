@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from app.core.config import mask_api_key, save_runtime_llm_config, settings
+from app.core.security import require_admin
 from app.db.database import get_db
 from app.db.models import (
     Account,
@@ -127,7 +128,7 @@ def health_check() -> dict[str, Any]:
     }
 
 
-@router.get("/settings/llm")
+@router.get("/settings/llm", dependencies=[Depends(require_admin)])
 def get_llm_settings() -> dict[str, Any]:
     return {
         "openrouter_configured": bool(settings.openrouter_api_key.strip()),
@@ -142,7 +143,7 @@ def get_llm_settings() -> dict[str, Any]:
     }
 
 
-@router.post("/settings/llm")
+@router.post("/settings/llm", dependencies=[Depends(require_admin)])
 def update_llm_settings(payload: dict[str, Any]) -> dict[str, Any]:
     updates: dict[str, str] = {}
     if payload.get("clear_key") is True:

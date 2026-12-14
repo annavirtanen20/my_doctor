@@ -18,11 +18,13 @@ export interface LlmSettingsState {
 
 interface Props {
   open: boolean;
+  adminToken: string;
   onClose: () => void;
   onUpdated: (next: LlmSettingsState) => void;
 }
 
-export function ApiKeyModal({ open, onClose, onUpdated }: Props) {
+export function ApiKeyModal({ open, adminToken, onClose, onUpdated }: Props) {
+  const adminHeaders = { "X-Admin-Token": adminToken };
   const [apiKey, setApiKey] = useState("");
   const [showKey, setShowKey] = useState(false);
   const [baseUrl, setBaseUrl] = useState("https://openrouter.ai/api/v1");
@@ -39,7 +41,7 @@ export function ApiKeyModal({ open, onClose, onUpdated }: Props) {
     if (!open) return;
     setErr(null);
     setApiKey("");
-    apiFetch<LlmSettingsState>("/settings/llm")
+    apiFetch<LlmSettingsState>("/settings/llm", { headers: adminHeaders })
       .then((s) => {
         setConfigured(s.openrouter_configured);
         setCurrentMasked(s.key_masked);
@@ -52,7 +54,7 @@ export function ApiKeyModal({ open, onClose, onUpdated }: Props) {
       .catch(() => {
         setErr("Не удалось загрузить текущие настройки бэкенда.");
       });
-  }, [open]);
+  }, [open, adminToken]);
 
   if (!open) return null;
 
@@ -63,6 +65,7 @@ export function ApiKeyModal({ open, onClose, onUpdated }: Props) {
     try {
       const updated = await apiFetch<LlmSettingsState>("/settings/llm", {
         method: "POST",
+        headers: adminHeaders,
         body: JSON.stringify({
           openrouter_api_key: apiKey.trim() || undefined,
           openrouter_base_url: baseUrl.trim(),
@@ -87,6 +90,7 @@ export function ApiKeyModal({ open, onClose, onUpdated }: Props) {
     try {
       const updated = await apiFetch<LlmSettingsState>("/settings/llm", {
         method: "POST",
+        headers: adminHeaders,
         body: JSON.stringify({ clear_key: true }),
       });
       onUpdated(updated);
@@ -113,7 +117,7 @@ export function ApiKeyModal({ open, onClose, onUpdated }: Props) {
               Подключение API-ключа OpenRouter
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Ключ применяется мгновенно на вашем локальном сервере без перезапуска Docker.
+              Ключ применяется мгновенно, без перезапуска сервера.
             </p>
           </div>
           <button

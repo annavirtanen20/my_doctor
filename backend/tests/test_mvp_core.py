@@ -267,3 +267,110 @@ def test_interviewer_does_not_repeat_already_stated_temperature_or_onset():
     assert "ОРВИ" in run_data["synthesis"]["differential_hypotheses"][0]["condition"]
 
 
+
+
+def test_llm_settings_require_admin_token(monkeypatch):
+    from app.core import security
+    from app.core.config import settings
+
+    security.reset_admin_failures()
+    monkeypatch.setattr(settings, "openrouter_api_key", "")
+    saved_calls: list[dict] = []
+    monkeypatch.setattr(
+        "app.api.routes.save_runtime_llm_config", lambda updates: saved_calls.append(updates)
+    )
+
+    # Без ADMIN_TOKEN админка выключена целиком
+    monkeypatch.setattr(settings, "admin_token", "")
+    assert client.get("/api/v1/settings/llm").status_code == 503
+    assert client.post("/api/v1/settings/llm", json={"openrouter_api_key": "x"}).status_code == 503
+
+    token = "test-admin-token-0123456789abcdef"
+    monkeypatch.setattr(settings, "admin_token", token)
+
+    # Без пароля и с неверным паролем — отказ, ключ не меняется
+    assert client.get("/api/v1/settings/llm").status_code == 401
+    bad = client.post(
+        "/api/v1/settings/llm",
+        json={"openrouter_base_url": "https://evil.example/api"},
+        headers={"X-Admin-Token": "wrong"},
+    )
+    assert bad.status_code == 401
+    assert saved_calls == []
+
+    # С верным паролем — работает
+    ok = client.get("/api/v1/settings/llm", headers={"X-Admin-Token": token})
+    assert ok.status_code == 200
+    assert ok.json()["openrouter_configured"] is False
+
+    # После 5 неверных попыток подряд — временная блокировка
+    security.reset_admin_failures()
+    for _ in range(5):
+        client.get("/api/v1/settings/llm", headers={"X-Admin-Token": "nope"})
+    assert client.get("/api/v1/settings/llm", headers={"X-Admin-Token": token}).status_code == 429
+    security.reset_admin_failures()
+
+
+def test_self_care_block_has_no_medications_and_safety_defaults():
+    from app.services.consilium import DEFAULT_CALL_EMERGENCY_IF, sanitize_self_care
+
+    synth = sanitize_self_care(
+        {
+            "self_care_now": [
+                "Примите таблетку ибупрофена 400 мг.",
+                "Отдохните в тихой затемнённой комнате.",
+                "Пейте больше воды небольшими порциями.",
+            ]
+        }
+    )
+    assert synth["self_care_now"] == [
+        "Отдохните в тихой затемнённой комнате.",
+        "Пейте больше воды небольшими порциями.",
+    ]
+    assert synth["call_emergency_if"] == DEFAULT_CALL_EMERGENCY_IF
+
+    only_drugs = sanitize_self_care({"self_care_now": ["Выпейте парацетамол"]})
+    assert only_drugs["self_care_now"], "при пустом безопасном списке подставляются общие советы"
+
+
+def test_red_flag_payload_has_while_waiting_steps():
+    rf = check_red_flags("Сильная давящая боль за грудиной, отдаёт в левую руку")
+    assert rf is not None
+    assert rf["while_waiting"] and all("мг" not in step for step in rf["while_waiting"])
+
+
+def test_demo_consilium_returns_self_care_and_emergency_signs():
+    acc = client.post("/api/v1/profile", json={"birth_year": 1990, "sex": "female"}).json()["account_id"]
+    res = client.post(
+        "/api/v1/consilium/run",
+        json={"account_id": acc, "complaints": "Две недели устаю к обеду, мёрзнут руки", "clarifications": {}},
+    )
+    assert res.status_code == 200
+    synth = res.json()["synthesis"]
+    assert synth["self_care_now"] and synth["call_emergency_if"]
+    assert "статус: low" not in synth["calm_summary"]
+
+
+def test_expert_with_broken_json_is_retried_once(monkeypatch):
+    import asyncio
+    import json as _json
+
+    from app.core.config import settings
+    from app.services import consilium
+
+    monkeypatch.setattr(settings, "openrouter_api_key", "sk-test")
+    calls: dict[str, int] = {}
+
+    async def fake_call(client, model, system_prompt, payload, timeout_sec, max_tokens=2500, reasoning_effort="low"):
+        calls[model] = calls.get(model, 0) + 1
+        if model == settings.model_synthesizer:
+            return {"urgency_level": "soon_days", "differential_hypotheses": []}
+        if model == settings.model_expert_3 and calls[model] == 1:
+            raise _json.JSONDecodeError("Expecting ',' delimiter", "{", 1)
+        return {"urgency_level": "soon_days", "differential_hypotheses": []}
+
+    monkeypatch.setattr(consilium, "_call_openrouter_json", fake_call)
+    result = asyncio.run(consilium.run_blind_consilium("Устаю к обеду", {}, {}))
+    assert calls[settings.model_expert_3] == 2
+    assert len(result["expert_opinions"]) == 3
+    assert calls.get(settings.model_expert_fallback, 0) == 0  # резерв не понадобился

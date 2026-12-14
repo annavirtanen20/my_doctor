@@ -10,19 +10,21 @@ import {
   ProfileData,
   TrendSeries,
 } from "@/lib/api";
-import { ApiKeyModal, LlmSettingsState } from "@/components/ApiKeyModal";
 import { BiomarkerCard } from "@/components/BiomarkerCard";
 import { ConsiliumView } from "@/components/ConsiliumView";
+import { EmergencyScreen, RedFlagInfo } from "@/components/EmergencyScreen";
 import {
+  AlertTriangleIcon,
   CheckCircleIcon,
   CopyIcon,
   FileMedicalIcon,
-  PillIcon,
+  HeartPulseIcon,
+  PhoneIcon,
   ShieldCheckIcon,
-  SparklesIcon,
   StethoscopeIcon,
   TrashIcon,
   UploadCloudIcon,
+  UserIcon,
 } from "@/components/Icons";
 
 const DEMO_INVITRO_TEXT = `ООО "ИНВИТРО"
@@ -41,31 +43,26 @@ const DEMO_INVITRO_TEXT = `ООО "ИНВИТРО"
 С-реактивный белок: 1.2 мг/л (референс 0.0 - 5.0)
 Глюкоза: 4.9 ммоль/л (референс 4.1 - 5.9)`;
 
-type TabKey = "records" | "profile" | "consilium" | "doctor";
+type TabKey = "help" | "records" | "doctor" | "profile";
 
 export default function HomePage() {
   const [accountId, setAccountId] = useState<string>("");
-  const [activeTab, setActiveTab] = useState<TabKey>("records");
+  const [activeTab, setActiveTab] = useState<TabKey>("help");
+  const [emergency, setEmergency] = useState<RedFlagInfo | null>(null);
+  const [emergencyOpen, setEmergencyOpen] = useState(false);
   const [toast, setToast] = useState<{ type: "ok" | "err"; text: string } | null>(null);
-  const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
-  const [llmConfigured, setLlmConfigured] = useState(false);
 
   // Profile state (structured UX)
-  const [birthYear, setBirthYear] = useState<string>("1988");
-  const [sex, setSex] = useState<"female" | "male" | "other">("female");
-  const [bloodType, setBloodType] = useState<string>("O(I) Rh+");
-  const [heightCm, setHeightCm] = useState<string>("166");
-  const [weightKg, setWeightKg] = useState<string>("62");
-  const [chronicList, setChronicList] = useState<string[]>([
-    "Аутоиммунный тиреоидит",
-    "Хронический гастрит",
-  ]);
+  const [birthYear, setBirthYear] = useState<string>("");
+  const [sex, setSex] = useState<"female" | "male" | "other" | "">("");
+  const [bloodType, setBloodType] = useState<string>("");
+  const [heightCm, setHeightCm] = useState<string>("");
+  const [weightKg, setWeightKg] = useState<string>("");
+  const [chronicList, setChronicList] = useState<string[]>([]);
   const [newChronic, setNewChronic] = useState("");
-  const [allergyList, setAllergyList] = useState<string[]>(["Амоксициллин (сыпь)"]);
+  const [allergyList, setAllergyList] = useState<string[]>([]);
   const [newAllergy, setNewAllergy] = useState("");
-  const [medications, setMedications] = useState<MedicationItem[]>([
-    { name: "Эутирокс", dosage: "50 мкг", schedule: "утром натощак" },
-  ]);
+  const [medications, setMedications] = useState<MedicationItem[]>([{ name: "", dosage: "", schedule: "" }]);
   const [profile, setProfile] = useState<ProfileData | null>(null);
 
   // Documents & Trends state
@@ -97,9 +94,6 @@ export default function HomePage() {
     }
     setAccountId(stored);
     void refreshAll(stored);
-    apiFetch<LlmSettingsState>("/settings/llm")
-      .then((s) => setLlmConfigured(s.openrouter_configured))
-      .catch(() => {});
   }, []);
 
   async function refreshAll(accId: string) {
@@ -146,11 +140,11 @@ export default function HomePage() {
       });
       showToast(
         "ok",
-        `Бланк загружен! В оперативной памяти выжжено полей ПДн: ${doc.pii_redacted_count}. Извлечено биомаркеров: ${doc.biomarkers.length}.`
+        `Бланк добавлен. Личные данные удалены (${doc.pii_redacted_count}), распознано показателей: ${doc.biomarkers.length}.`
       );
       await refreshAll(accountId);
     } catch (err: any) {
-      showToast("err", `Ошибка загрузки файла: ${err.message}`);
+      showToast("err", "Не получилось загрузить файл. Проверьте, что это PDF или текст, и попробуйте ещё раз.");
     } finally {
       setUploading(false);
     }
@@ -187,11 +181,11 @@ export default function HomePage() {
       setShowPasteBox(false);
       showToast(
         "ok",
-        `Готово! Автоматически скрыто полей ПДн: ${doc.pii_redacted_count}. Распознано и приведено к единым единицам показателей: ${doc.biomarkers.length}.`
+        `Готово. Личные данные удалены (${doc.pii_redacted_count}), распознано показателей: ${doc.biomarkers.length}.`
       );
       await refreshAll(accountId);
     } catch (err: any) {
-      showToast("err", `Ошибка распознавания: ${err.message}`);
+      showToast("err", "Не получилось распознать текст. Попробуйте вставить его ещё раз.");
     } finally {
       setUploading(false);
     }
@@ -205,7 +199,7 @@ export default function HomePage() {
           items: [{ biomarker_id: biomarkerId, confirmed: true }],
         }),
       });
-      showToast("ok", "Значение биомаркера подтверждено.");
+      showToast("ok", "Значение подтверждено.");
       await refreshAll(accountId);
     } catch (err: any) {
       showToast("err", `Не удалось подтвердить: ${err.message}`);
@@ -221,7 +215,7 @@ export default function HomePage() {
         body: JSON.stringify({
           account_id: accountId,
           birth_year: birthYear ? Number(birthYear) : null,
-          sex,
+          sex: sex || null,
           blood_type: bloodType || null,
           height_cm: heightCm ? Number(heightCm) : null,
           weight_kg: weightKg ? Number(weightKg) : null,
@@ -233,9 +227,9 @@ export default function HomePage() {
         }),
       });
       setProfile(saved);
-      showToast("ok", "Анонимный профиль и аптечка сохранены (без ФИО и паспорта).");
+      showToast("ok", "Профиль сохранён.");
     } catch (err: any) {
-      showToast("err", `Ошибка сохранения профиля: ${err.message}`);
+      showToast("err", "Не получилось сохранить профиль. Попробуйте ещё раз.");
     }
   }
 
@@ -248,7 +242,7 @@ export default function HomePage() {
           body: JSON.stringify({
             account_id: accountId,
             birth_year: birthYear ? Number(birthYear) : null,
-            sex,
+            sex: sex || null,
             chronic_conditions: chronicList,
             allergies: allergyList,
             current_medications: medications.filter((m) => m.name.trim()),
@@ -268,9 +262,9 @@ export default function HomePage() {
         }),
       });
       setShareInfo(res);
-      showToast("ok", "Временная ссылка для врача создана.");
+      showToast("ok", "Ссылка для врача готова.");
     } catch (err: any) {
-      showToast("err", `Ошибка создания ссылки: ${err.message}`);
+      showToast("err", "Не получилось создать ссылку. Попробуйте ещё раз.");
     }
   }
 
@@ -291,7 +285,7 @@ export default function HomePage() {
     if (!shareInfo) return;
     await apiFetch(`/doctor-share/${shareInfo.token}`, { method: "DELETE" });
     setShareInfo(null);
-    showToast("ok", "Временный доступ для врача немедленно отозван.");
+    showToast("ok", "Ссылка отключена, врач больше не сможет её открыть.");
   }
 
   async function handleDeleteEverything() {
@@ -313,13 +307,9 @@ export default function HomePage() {
     setTrends([]);
     setProfile(null);
     setShareInfo(null);
-    showToast("ok", "Все данные безвозвратно удалены. Создан новый чистый ключ.");
+    showToast("ok", "Все ваши данные удалены.");
   }
 
-  const totalPiiRedacted = documents.reduce(
-    (sum, d) => sum + (d.pii_redacted_count || 0),
-    0
-  );
   const abnormalCount = trends.filter(
     (t) => t.points[t.points.length - 1]?.status !== "normal"
   ).length;
@@ -328,128 +318,101 @@ export default function HomePage() {
       ? trends.filter((t) => t.points[t.points.length - 1]?.status !== "normal")
       : trends;
 
+  function openEmergency(rf: RedFlagInfo | null) {
+    setEmergency(rf);
+    setEmergencyOpen(true);
+  }
+
+  function goToTab(key: TabKey) {
+    setActiveTab(key);
+    setToast(null);
+    if (typeof window !== "undefined") window.scrollTo({ top: 0 });
+  }
+
   const navItems: {
     key: TabKey;
     label: string;
-    shortLabel: string;
     Icon: React.FC<{ className?: string }>;
   }[] = [
-    { key: "records", label: "Медкарта", shortLabel: "Карта", Icon: FileMedicalIcon },
-    { key: "profile", label: "Хроника и Аптечка", shortLabel: "Аптечка", Icon: PillIcon },
-    { key: "consilium", label: "ИИ-Консилиум", shortLabel: "Консилиум", Icon: SparklesIcon },
-    { key: "doctor", label: "Для врача", shortLabel: "Врачу", Icon: StethoscopeIcon },
+    { key: "help", label: "Мне плохо", Icon: HeartPulseIcon },
+    { key: "records", label: "Анализы", Icon: FileMedicalIcon },
+    { key: "doctor", label: "Для врача", Icon: StethoscopeIcon },
+    { key: "profile", label: "Профиль", Icon: UserIcon },
   ];
 
   return (
-    <div className="min-h-screen pb-24 md:pb-12">
-      {/* Top Calm Medical Header */}
-      <div className="bg-gradient-to-b from-teal-900 via-teal-800 to-teal-800/95 text-white">
-        <div className="max-w-5xl mx-auto px-4 pt-6 pb-8 sm:pt-8 sm:pb-10">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-2xl bg-white/15 backdrop-blur border border-white/20 flex items-center justify-center font-bold text-xl shadow-sm">
-                +
-              </div>
-              <div>
-                <div className="flex items-center gap-2.5 flex-wrap">
-                  <h1 className="text-2xl font-bold tracking-tight">{APP_NAME}</h1>
-                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold bg-emerald-400/20 text-emerald-100 border border-emerald-300/30 px-2.5 py-0.5 rounded-full">
-                    <ShieldCheckIcon className="w-3.5 h-3.5" />
-                    Zero-PII • Без ФИО
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setApiKeyModalOpen(true)}
-                    className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full border transition ${
-                      llmConfigured
-                        ? "bg-emerald-500/25 text-emerald-50 border-emerald-300/40 hover:bg-emerald-500/35"
-                        : "bg-amber-400/25 text-amber-100 border-amber-300/50 hover:bg-amber-400/35"
-                    }`}
-                  >
-                    <span
-                      className={`w-2 h-2 rounded-full ${
-                        llmConfigured ? "bg-emerald-300" : "bg-amber-300"
-                      }`}
-                    />
-                    {llmConfigured ? "OpenRouter подключён" : "Ввести ключ OpenRouter"}
-                  </button>
-                </div>
-                <p className="text-xs sm:text-sm text-teal-100/90 mt-0.5">
-                  Анонимная медкарта, выжимка на 1 лист для врача и консилиум 3 ИИ-моделей
-                </p>
-              </div>
-            </div>
+    <div className="min-h-screen pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-12">
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:bg-white focus:px-4 focus:py-2 focus:rounded-xl"
+      >
+        Перейти к содержимому
+      </a>
+      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-slate-200 pt-[env(safe-area-inset-top)]">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <button
+            type="button"
+            onClick={() => goToTab("help")}
+            className="flex items-center gap-2.5 min-h-[44px]"
+            aria-label={`${APP_NAME}, на главную`}
+          >
+            <span aria-hidden="true" className="w-9 h-9 rounded-xl bg-teal-700 text-white flex items-center justify-center text-xl font-extrabold">
+              +
+            </span>
+            <span className="text-lg font-extrabold tracking-tight text-slate-900">{APP_NAME}</span>
+          </button>
 
-            {/* Desktop Navigation */}
-            <nav className="hidden md:flex items-center gap-1.5 bg-teal-950/35 p-1.5 rounded-2xl border border-white/10">
-              {navItems.map(({ key, label, Icon }) => (
-                <button
-                  key={key}
-                  onClick={() => setActiveTab(key)}
-                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition ${
-                    activeTab === key
-                      ? "bg-white text-teal-950 shadow-sm"
-                      : "text-teal-100 hover:bg-white/10"
-                  }`}
-                >
-                  <Icon className="w-4 h-4" />
-                  <span>{label}</span>
-                </button>
-              ))}
-            </nav>
-          </div>
+          <nav aria-label="Разделы" className="hidden md:flex items-center gap-1">
+            {navItems.map(({ key, label }) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => goToTab(key)}
+                aria-current={activeTab === key ? "page" : undefined}
+                className={`min-h-[44px] px-4 rounded-xl text-base font-semibold transition ${
+                  activeTab === key ? "bg-teal-50 text-teal-800" : "text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
 
-          {/* Quick Health Summary Strip */}
-          <div className="grid grid-cols-3 gap-2.5 sm:gap-4 mt-6">
-            <div className="rounded-2xl bg-white/10 backdrop-blur border border-white/15 px-3.5 py-3">
-              <div className="text-[11px] text-teal-100/80">Документов в карте</div>
-              <div className="text-lg sm:text-xl font-bold mt-0.5">{documents.length}</div>
-            </div>
-            <div className="rounded-2xl bg-white/10 backdrop-blur border border-white/15 px-3.5 py-3">
-              <div className="text-[11px] text-teal-100/80">Отклонений на контроле</div>
-              <div className="text-lg sm:text-xl font-bold mt-0.5">
-                {abnormalCount}
-                <span className="text-xs font-normal text-teal-200 ml-1">
-                  из {trends.length}
-                </span>
-              </div>
-            </div>
-            <div className="rounded-2xl bg-white/10 backdrop-blur border border-white/15 px-3.5 py-3">
-              <div className="text-[11px] text-teal-100/80">Выжжено полей ПДн</div>
-              <div className="text-lg sm:text-xl font-bold mt-0.5 flex items-center gap-1.5">
-                <span>{totalPiiRedacted}</span>
-                <span className="hidden sm:inline text-[11px] font-medium text-emerald-200">
-                  защищено
-                </span>
-              </div>
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={() => openEmergency(null)}
+            aria-label="Экстренная помощь: позвонить 103"
+            className="min-h-[44px] px-4 rounded-full bg-red-100 text-red-700 inline-flex items-center gap-2 text-base font-bold hover:bg-red-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+          >
+            <PhoneIcon className="w-5 h-5" />
+            SOS 103
+          </button>
         </div>
-      </div>
+      </header>
 
-      {/* Main Content Container */}
-      <main className="max-w-5xl mx-auto px-4 -mt-4 space-y-6">
-        {/* Toast Banner */}
+      <main id="main" className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 sm:pt-8 space-y-6">
         {toast && (
           <div
-            className={`flex items-center justify-between gap-3 p-4 rounded-2xl border shadow-sm text-sm ${
+            role={toast.type === "err" ? "alert" : "status"}
+            className={`flex items-center justify-between gap-3 p-4 rounded-2xl border text-base ${
               toast.type === "ok"
                 ? "bg-emerald-50 border-emerald-200 text-emerald-950"
                 : "bg-rose-50 border-rose-200 text-rose-950"
             }`}
           >
             <div className="flex items-center gap-2.5">
-              <CheckCircleIcon
-                className={`w-5 h-5 shrink-0 ${
-                  toast.type === "ok" ? "text-emerald-600" : "text-rose-600"
-                }`}
-              />
+              {toast.type === "ok" ? (
+                <CheckCircleIcon className="w-5 h-5 shrink-0 text-emerald-700" />
+              ) : (
+                <AlertTriangleIcon className="w-5 h-5 shrink-0 text-rose-700" />
+              )}
               <span>{toast.text}</span>
             </div>
             <button
               type="button"
               onClick={() => setToast(null)}
-              className="text-xs font-semibold opacity-60 hover:opacity-100 px-2 py-1"
+              aria-label="Закрыть уведомление"
+              className="w-11 h-11 shrink-0 rounded-xl text-lg opacity-70 hover:opacity-100"
             >
               ✕
             </button>
@@ -480,10 +443,10 @@ export default function HomePage() {
                   </div>
                   <div>
                     <h2 className="text-lg font-bold text-slate-900">
-                      Перетащите PDF-бланк анализа или выберите файл
+                      Добавьте анализы
                     </h2>
                     <p className="text-sm text-slate-600 mt-1 max-w-xl">
-                      Поддерживаются бланки Инвитро, Гемотеста, Хеликса, KDL и врачебные выписки. ФИО, телефон, адрес и номер заказа вырезаются в оперативной памяти до сохранения.
+                      PDF-бланк из Инвитро, Гемотеста, Хеликса, KDL или выписка врача. Ваши ФИО, телефон и адрес мы удаляем ещё до сохранения. Анализы помогают точнее разобрать самочувствие.
                     </p>
                   </div>
                 </div>
@@ -492,7 +455,7 @@ export default function HomePage() {
               <div className="mt-5 flex flex-wrap items-center gap-3">
                 <label className="cursor-pointer inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-teal-700 text-white text-sm font-semibold hover:bg-teal-800 shadow-sm transition">
                   <UploadCloudIcon className="w-4 h-4" />
-                  <span>{uploading ? "Очищаем и разбираем..." : "Загрузить PDF"}</span>
+                  <span>{uploading ? "Загружаем…" : "Загрузить PDF"}</span>
                   <input
                     type="file"
                     accept=".pdf,.txt"
@@ -508,12 +471,12 @@ export default function HomePage() {
                   onClick={() =>
                     handleIngestText(
                       DEMO_INVITRO_TEXT,
-                      "Демо-бланк Инвитро (с тестовым ФИО)"
+                      "Пример бланка Инвитро"
                     )
                   }
                   className="px-4 py-2.5 rounded-xl bg-emerald-50 text-emerald-900 border border-emerald-200 text-sm font-semibold hover:bg-emerald-100 transition"
                 >
-                  Попробовать на демо-бланке Инвитро
+                  Посмотреть на примере бланка
                 </button>
 
                 <button
@@ -542,7 +505,7 @@ export default function HomePage() {
                     }
                     className="mt-2.5 px-5 py-2 rounded-xl bg-slate-900 text-white text-sm font-semibold disabled:opacity-40"
                   >
-                    Обезличить и добавить в карту
+                    Добавить
                   </button>
                 </div>
               )}
@@ -554,10 +517,10 @@ export default function HomePage() {
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h3 className="text-lg font-bold text-slate-900">
-                      Показатели и шкала нормы
+                      Ваши показатели
                     </h3>
                     <p className="text-xs text-slate-500">
-                      Единицы разных лабораторий автоматически приведены к единому стандарту
+                      Результаты разных лабораторий приведены к одним единицам
                     </p>
                   </div>
                   <div className="inline-flex rounded-xl bg-white border border-slate-200 p-1 text-xs font-semibold">
@@ -603,10 +566,10 @@ export default function HomePage() {
                 {documents.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => setActiveTab("consilium")}
+                    onClick={() => goToTab("help")}
                     className="text-xs font-semibold text-teal-700 hover:text-teal-900"
                   >
-                    Перейти к ИИ-консилиуму →
+                    Разобрать самочувствие с учётом анализов →
                   </button>
                 )}
               </div>
@@ -614,10 +577,10 @@ export default function HomePage() {
               {documents.length === 0 ? (
                 <div className="text-center py-8 px-4 rounded-2xl bg-slate-50 border border-slate-100">
                   <p className="text-sm font-medium text-slate-700">
-                    Ваша анонимная медкарта пока пуста
+                    Анализов пока нет
                   </p>
                   <p className="text-xs text-slate-500 mt-1">
-                    Загрузите свой PDF из лаборатории или нажмите «Попробовать на демо-бланке Инвитро» выше, чтобы за 2 секунды увидеть авто-удаление ФИО и шкалы биомаркеров.
+                    Загрузите PDF из лаборатории или посмотрите, как это работает, на примере бланка.
                   </p>
                 </div>
               ) : (
@@ -641,14 +604,14 @@ export default function HomePage() {
                         </div>
                         <span className="inline-flex items-center gap-1 text-xs bg-emerald-50 text-emerald-800 border border-emerald-200 px-2.5 py-0.5 rounded-full font-semibold">
                           <ShieldCheckIcon className="w-3.5 h-3.5" />
-                          Удалено ПДн: {doc.pii_redacted_count}
+                          Личные данные скрыты
                         </span>
                       </div>
 
                       {doc.biomarkers.some((b) => b.needs_confirmation) && (
                         <div className="mt-3 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-2">
                           <div className="font-bold">
-                            Пожалуйста, подтвердите распознанные цифры:
+                            Проверьте, правильно ли распознаны цифры:
                           </div>
                           {doc.biomarkers
                             .filter((b) => b.needs_confirmation)
@@ -673,7 +636,7 @@ export default function HomePage() {
 
                       <details className="mt-3 text-xs text-slate-600">
                         <summary className="cursor-pointer font-semibold text-teal-800 select-none">
-                          Проверить очищенный текст документа (убедиться, что ФИО нет)
+                          Посмотреть, что сохранилось (ваших ФИО здесь нет)
                         </summary>
                         <pre className="mt-2 p-3.5 bg-white border border-slate-200 rounded-xl whitespace-pre-wrap font-mono text-xs text-slate-700 leading-relaxed">
                           {doc.scrubbed_text_preview}
@@ -695,10 +658,10 @@ export default function HomePage() {
           >
             <div>
               <h2 className="text-lg font-bold text-slate-900">
-                Анонимный профиль, хроника и аптечка
+                Профиль здоровья
               </h2>
               <p className="text-sm text-slate-600 mt-1">
-                Без ФИО и паспорта. Консилиум использует эти данные для проверки опасных лекарственных сочетаний, а врач увидит их на одном экране.
+                Без ФИО и паспорта. Эти данные помогают проверить опасные сочетания лекарств, а врач увидит их на одном листе.
               </p>
             </div>
 
@@ -710,6 +673,7 @@ export default function HomePage() {
                 <input
                   type="number"
                   value={birthYear}
+                  placeholder="Например, 1988"
                   onChange={(e) => setBirthYear(e.target.value)}
                   className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
                 />
@@ -723,6 +687,7 @@ export default function HomePage() {
                   onChange={(e) => setSex(e.target.value as any)}
                   className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm bg-white"
                 >
+                  <option value="">Не указан</option>
                   <option value="female">Женский</option>
                   <option value="male">Мужской</option>
                   <option value="other">Другой</option>
@@ -736,7 +701,7 @@ export default function HomePage() {
                   type="text"
                   value={bloodType}
                   onChange={(e) => setBloodType(e.target.value)}
-                  placeholder="O(I) Rh+"
+                  placeholder="Например, O(I) Rh+"
                   className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
                 />
               </div>
@@ -747,6 +712,7 @@ export default function HomePage() {
                 <input
                   type="number"
                   value={heightCm}
+                  placeholder="170"
                   onChange={(e) => setHeightCm(e.target.value)}
                   className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
                 />
@@ -758,6 +724,7 @@ export default function HomePage() {
                 <input
                   type="number"
                   value={weightKg}
+                  placeholder="65"
                   onChange={(e) => setWeightKg(e.target.value)}
                   className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
                 />
@@ -946,12 +913,15 @@ export default function HomePage() {
           </form>
         )}
 
-        {/* TAB 3: MULTI-MODEL CONSILIUM */}
-        {activeTab === "consilium" && (
+        {/* МНЕ ПЛОХО: главный сценарий */}
+        {activeTab === "help" && (
           <ConsiliumView
             accountId={accountId}
             hasDocuments={documents.length > 0}
-            onGoToDoctorView={() => setActiveTab("doctor")}
+            onGoToDoctorView={() => goToTab("doctor")}
+            onGoToRecords={() => goToTab("records")}
+            onRedFlag={(rf) => openEmergency(rf)}
+            onSos={() => openEmergency(null)}
           />
         )}
 
@@ -965,10 +935,10 @@ export default function HomePage() {
                 </div>
                 <div>
                   <h2 className="text-lg font-bold text-slate-900">
-                    Одностраничная сводка для врача (Doctor View / ICE)
+                    Лист для врача
                   </h2>
                   <p className="text-sm text-slate-600 mt-1 leading-relaxed">
-                    Открывается у врача в браузере без регистрации за 5 секунд и идеально печатается на 1 лист A4. Врачу показываются только объективные факты вашей карты (аллергии, таблетки, динамика анализов) — без подсказок ИИ.
+                    Покажите врачу с телефона или распечатайте на одном листе A4. Там аллергии, лекарства и анализы, без выводов ИИ. Ссылка работает ограниченное время, её можно отключить в любой момент.
                   </p>
                 </div>
               </div>
@@ -979,14 +949,14 @@ export default function HomePage() {
                   onClick={() => handleCreateDoctorLink(30)}
                   className="px-5 py-2.5 rounded-xl bg-teal-700 text-white text-sm font-semibold hover:bg-teal-800 shadow-sm transition"
                 >
-                  Создать доступ на 30 минут (на приём)
+                  Ссылка на 30 минут (на приём)
                 </button>
                 <button
                   type="button"
                   onClick={() => handleCreateDoctorLink(1440)}
                   className="px-5 py-2.5 rounded-xl bg-slate-100 text-slate-800 border border-slate-200 text-sm font-semibold hover:bg-slate-200 transition"
                 >
-                  Создать доступ на 24 часа
+                  Ссылка на 24 часа
                 </button>
               </div>
 
@@ -994,7 +964,7 @@ export default function HomePage() {
                 <div className="p-5 rounded-2xl bg-emerald-50/70 border border-emerald-200 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-sm font-bold text-emerald-950">
-                      Временная ссылка активна
+                      Ссылка работает
                     </span>
                     <span className="text-xs text-emerald-800">
                       До {new Date(shareInfo.expires_at).toLocaleString("ru-RU")}
@@ -1007,7 +977,7 @@ export default function HomePage() {
                       rel="noreferrer"
                       className="px-4 py-2 rounded-xl bg-teal-700 text-white text-xs font-semibold hover:bg-teal-800"
                     >
-                      Открыть лист врача / Печать PDF ↗
+                      Открыть лист / распечатать
                     </a>
                     <button
                       type="button"
@@ -1022,7 +992,7 @@ export default function HomePage() {
                       onClick={handleRevokeLink}
                       className="px-3.5 py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700"
                     >
-                      Отозвать сейчас
+                      Отключить ссылку
                     </button>
                   </div>
                 </div>
@@ -1034,11 +1004,11 @@ export default function HomePage() {
               <div className="flex items-center gap-2.5">
                 <ShieldCheckIcon className="w-5 h-5 text-teal-700" />
                 <h3 className="text-base font-bold text-slate-900">
-                  Контроль приватности и ваши данные
+                  Ваши данные
                 </h3>
               </div>
               <p className="text-xs text-slate-600">
-                Ваш анонимный идентификатор сейфа:{" "}
+                Ваш анонимный номер:{" "}
                 <code className="font-mono bg-slate-100 px-2 py-0.5 rounded text-slate-800">
                   {accountId}
                 </code>
@@ -1050,7 +1020,7 @@ export default function HomePage() {
                   rel="noreferrer"
                   className="px-4 py-2.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold hover:bg-slate-200"
                 >
-                  Скачать весь архив (JSON)
+                  Скачать все мои данные
                 </a>
                 <button
                   type="button"
@@ -1066,44 +1036,43 @@ export default function HomePage() {
         )}
       </main>
 
-      {/* OpenRouter API Key Modal */}
-      <ApiKeyModal
-        open={apiKeyModalOpen}
-        onClose={() => setApiKeyModalOpen(false)}
-        onUpdated={(next) => {
-          setLlmConfigured(next.openrouter_configured);
-          showToast(
-            "ok",
-            next.openrouter_configured
-              ? `Ключ OpenRouter сохранён (${next.key_masked}). Живой ИИ-консилиум из 3 моделей активирован!`
-              : "Ключ удалён. Включён демо-режим."
-          );
-        }}
-      />
 
-      {/* Mobile Bottom Navigation Bar (PWA / Telegram Mini App) */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur border-t border-slate-200 px-2 py-1.5">
+      {/* Нижнее меню для телефона и Telegram Mini App */}
+      <nav
+        aria-label="Разделы"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur border-t border-slate-200 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+      >
         <div className="grid grid-cols-4 gap-1 max-w-md mx-auto">
-          {navItems.map(({ key, shortLabel, Icon }) => {
+          {navItems.map(({ key, label, Icon }) => {
             const active = activeTab === key;
             return (
               <button
                 key={key}
                 type="button"
-                onClick={() => setActiveTab(key)}
-                className={`flex flex-col items-center justify-center py-1.5 rounded-xl transition ${
-                  active ? "text-teal-700 bg-teal-50/80" : "text-slate-500"
+                onClick={() => goToTab(key)}
+                aria-current={active ? "page" : undefined}
+                className={`min-h-[56px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition ${
+                  active ? "text-teal-800 bg-teal-50" : "text-slate-600"
                 }`}
               >
-                <Icon className="w-5 h-5" />
-                <span className="text-[10px] font-semibold mt-0.5">
-                  {shortLabel}
-                </span>
+                <Icon className="w-6 h-6" />
+                <span className="text-xs font-semibold">{label}</span>
               </button>
             );
           })}
         </div>
       </nav>
+
+      {emergencyOpen && (
+        <EmergencyScreen
+          redFlag={emergency}
+          onClose={() => setEmergencyOpen(false)}
+          onShowDoctorSheet={() => {
+            setEmergencyOpen(false);
+            goToTab("doctor");
+          }}
+        />
+      )}
     </div>
   );
 }

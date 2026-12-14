@@ -56,7 +56,7 @@ def apply_regulatory_post_filter(synthesis: dict[str, Any]) -> tuple[dict[str, A
         if isinstance(synthesis.get(key), str):
             synthesis[key] = clean_str(synthesis[key])
 
-    for list_key in ("likely_explanations", "consensus_points", "divergence_points", "do_not_do", "questions_for_doctor"):
+    for list_key in ("likely_explanations", "consensus_points", "divergence_points", "do_not_do", "questions_for_doctor", "self_care_now", "call_emergency_if"):
         if isinstance(synthesis.get(list_key), list):
             synthesis[list_key] = [clean_str(str(item)) for item in synthesis[list_key]]
 
@@ -71,6 +71,43 @@ def apply_regulatory_post_filter(synthesis: dict[str, Any]) -> tuple[dict[str, A
         synthesis["differential_hypotheses"] = cleaned_hyps
 
     return synthesis, modified
+
+
+# «Чем помочь себе сейчас» — только безлекарственные меры (положение, покой, питьё, что отслеживать).
+# Любой пункт с упоминанием лекарств, доз или приёма препаратов отбрасывается детерминированно.
+MEDICATION_MENTION_PATTERN = re.compile(
+    r"(?:таблет|капсул|препарат|лекарств|антибиот|обезбол|жаропониж|анальгет|спрей|капл[ияе]|мазь|мази|укол|инъекц|"
+    r"\bдоз|\d+\s*(?:мг|мкг|мл|г|ед)\b|принима|ибупрофен|парацетамол|аспирин|нурофен|но-шп|анальгин|нитроглиц|прим[иеё]т?е?\s)",
+    re.IGNORECASE,
+)
+
+DEFAULT_SELF_CARE = [
+    "Устройтесь удобно и отдохните, отложите физическую нагрузку до осмотра врача.",
+    "Пейте воду небольшими порциями, если врач не ограничивал вам жидкость.",
+    "Записывайте, как меняется самочувствие: время, температура, что усиливает или ослабляет симптомы. Это поможет врачу.",
+]
+
+DEFAULT_CALL_EMERGENCY_IF = [
+    "Резко усилилась боль или появилась новая сильная боль.",
+    "Стало трудно дышать, появилась боль или давление в груди.",
+    "Онемела рука, нога или половина лица, стала невнятной речь.",
+    "Появились спутанность сознания, обморок или сильная сонливость.",
+    "Температура выше 39 °C не снижается или появилась сыпь, которая не бледнеет при надавливании.",
+]
+
+
+def sanitize_self_care(synthesis: dict[str, Any]) -> dict[str, Any]:
+    """Оставляет в self_care_now только безлекарственные советы и гарантирует непустые блоки безопасности."""
+    raw = synthesis.get("self_care_now")
+    items = [str(x).strip() for x in raw] if isinstance(raw, list) else []
+    safe = [x for x in items if x and not MEDICATION_MENTION_PATTERN.search(x)]
+    synthesis["self_care_now"] = safe[:5] or list(DEFAULT_SELF_CARE)
+
+    raw_em = synthesis.get("call_emergency_if")
+    em_items = [str(x).strip() for x in raw_em] if isinstance(raw_em, list) else []
+    em_items = [x for x in em_items if x]
+    synthesis["call_emergency_if"] = em_items[:6] or list(DEFAULT_CALL_EMERGENCY_IF)
+    return synthesis
 
 
 def normalize_and_sort_hypotheses(items: Any) -> list[dict[str, Any]]:
@@ -302,6 +339,15 @@ async def generate_interview_questions(complaints: str, snapshot: dict[str, Any]
     }
 
 
+def _fmt_num(val: Any) -> str:
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return str(val)
+    text = f"{num:.1f}" if abs(num) < 100 else f"{num:.0f}"
+    return text.rstrip("0").rstrip(".").replace(".", ",") if "." in text else text
+
+
 def _build_demo_consilium(
     request_uuid: str,
     anonymized_case: dict[str, Any],
@@ -316,7 +362,11 @@ def _build_demo_consilium(
     snapshot = anonymized_case.get("patient_snapshot", {})
     abnormal = snapshot.get("abnormal_biomarker_trends", [])
     abnormal_codes = {b.get("code") for b in abnormal}
-    abnormal_names = [f"{b['name']} ({b['latest_value']} {b['unit']}, статус: {b['status']})" for b in abnormal]
+    status_ru = {"low": "ниже нормы", "high": "выше нормы", "critical": "критичное значение"}
+    abnormal_names = [
+        f"{b['name']}: {_fmt_num(b['latest_value'])} {b['unit']}, {status_ru.get(b['status'], b['status'])}"
+        for b in abnormal
+    ]
     abnormal_text = (
         f"с учётом выявленных в карте отклонений ({'; '.join(abnormal_names)})"
         if abnormal_names
@@ -495,6 +545,12 @@ def _build_demo_consilium(
             "Две модели рекомендуют визит в ближайшие дни и проверку маркеров воспаления/всасывания, третья оценивает срочность как стандартную плановую — по правилу безопасности выбрана более внимательная оценка (в ближайшие дни)."
         ],
         "do_not_do": do_not_list,
+        "self_care_now": [
+            "Высыпайтесь и по возможности снизьте нагрузку на ближайшие дни.",
+            "Ешьте регулярно, добавьте в рацион продукты, богатые железом: мясо, печень, гречку, бобовые.",
+            "Записывайте, когда усталость сильнее всего и что помогает. Покажите эти записи врачу.",
+        ],
+        "call_emergency_if": list(DEFAULT_CALL_EMERGENCY_IF),
         "suggested_tests_to_discuss": [
             "Обсудить с врачом необходимость контроля ОАК, СРБ и профильных биомаркеров в одной лаборатории.",
         ],
@@ -581,6 +637,8 @@ SYNTHESIZER_SYSTEM_PROMPT = """Ты — Председатель мультим�
   "consensus_points": ["в чём модели едины"],
   "divergence_points": ["где мнения или акценты моделей разделились и что уточнить у врача"],
   "do_not_do": ["чего категорически НЕ делать до визита к врачу"],
+  "self_care_now": ["2-4 безопасных безлекарственных совета, чем помочь себе прямо сейчас: положение тела, покой, питьё, проветривание, что отслеживать. БЕЗ названий лекарств, таблеток и доз"],
+  "call_emergency_if": ["3-5 конкретных признаков, при которых нужно сразу вызвать скорую 103"],
   "suggested_tests_to_discuss": ["какие анализы/обследования обсудить с врачом"],
   "questions_for_doctor": ["5 конкретных вопросов врачу на очном приёме"]
 }"""
@@ -647,6 +705,7 @@ async def run_blind_consilium(
             request_uuid, anonymized_case, med_warnings, guidelines
         )
         synthesis = enforce_max_urgency_rule(experts, synthesis)
+        synthesis = sanitize_self_care(synthesis)
         synthesis, modified = apply_regulatory_post_filter(synthesis)
         return {
             "request_uuid": request_uuid,
@@ -671,13 +730,25 @@ async def run_blind_consilium(
     async with httpx.AsyncClient() as client:
         async def query_one(slot_label: str, model_id: str) -> dict[str, Any] | None:
             try:
-                res = await _call_openrouter_json(
-                    client,
-                    model_id,
-                    EXPERT_SYSTEM_PROMPT,
-                    scrubbed_case_str,
-                    timeout_sec=settings.consilium_timeout_seconds,
-                )
+                # Модели иногда возвращают обрезанный или битый JSON. Одна повторная попытка
+                # обычно даёт корректный ответ и сохраняет независимое мнение эксперта.
+                for attempt in (1, 2):
+                    try:
+                        res = await _call_openrouter_json(
+                            client,
+                            model_id,
+                            EXPERT_SYSTEM_PROMPT,
+                            scrubbed_case_str,
+                            timeout_sec=settings.consilium_timeout_seconds,
+                        )
+                        break
+                    except json.JSONDecodeError as exc:
+                        if attempt == 2:
+                            raise
+                        print(
+                            f"[consilium] RETRY {model_id}: invalid JSON ({exc.msg}), asking once more",
+                            flush=True,
+                        )
                 res["expert_slot"] = slot_label
                 res["model"] = model_id
                 res["differential_hypotheses"] = normalize_and_sort_hypotheses(
@@ -748,6 +819,7 @@ async def run_blind_consilium(
     )
 
     synthesis = enforce_max_urgency_rule(valid_experts, synthesis)
+    synthesis = sanitize_self_care(synthesis)
     synthesis, modified = apply_regulatory_post_filter(synthesis)
     models_used = [e["model"] for e in valid_experts] + [settings.model_synthesizer]
 

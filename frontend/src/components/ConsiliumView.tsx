@@ -1,123 +1,173 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import {
-  AlertTriangleIcon,
-  CheckCircleIcon,
+  ChevronLeftIcon,
   CopyIcon,
+  FileMedicalIcon,
+  PhoneIcon,
   ShieldCheckIcon,
-  SparklesIcon,
-  StethoscopeIcon,
 } from "@/components/Icons";
+import type { RedFlagInfo } from "@/components/EmergencyScreen";
 
 interface Props {
   accountId: string;
   hasDocuments: boolean;
   onGoToDoctorView: () => void;
+  onGoToRecords: () => void;
+  onRedFlag: (rf: RedFlagInfo) => void;
+  onSos: () => void;
+}
+
+type Stage = "input" | "interview" | "loading" | "result";
+
+const SYMPTOM_CHIPS = [
+  "Болит голова",
+  "Температура",
+  "Боль в животе",
+  "Слабость, быстро устаю",
+  "Кашель",
+  "Тошнота",
+  "Головокружение",
+  "Боль в спине",
+];
+
+const QUICK_ANSWERS = ["Да", "Нет", "Не знаю"];
+
+// Кнопки «Да / Нет» показываем только для вопросов, на которые так можно ответить
+function isYesNoQuestion(q: string): boolean {
+  const t = q.trim().toLowerCase();
+  if (/^(как|когда|сколько|где|какой|какая|какие|каким|что|чем|почему|насколько|опишите)(\s|,|$)/.test(t)) return false;
+  return /\sли\s/.test(` ${t} `) || /^(есть|был|была|были|было|бывает|принимал|повышал|появил|отмечаете|замечали)/.test(t);
 }
 
 const URGENCY_META: Record<
   string,
-  { label: string; bg: string; border: string; dot: string; text: string }
+  { tag: string; title: string; box: string; dot: string; titleColor: string; textColor: string }
 > = {
   routine_planned: {
-    label: "Плановый визит",
-    bg: "bg-emerald-50",
-    border: "border-emerald-200",
-    dot: "bg-emerald-500",
-    text: "text-emerald-900",
+    tag: "Срочность: низкая",
+    title: "Можно записаться к врачу в обычном порядке",
+    box: "bg-emerald-50 border-emerald-400",
+    dot: "bg-emerald-600",
+    titleColor: "text-emerald-950",
+    textColor: "text-emerald-900",
   },
   soon_days: {
-    label: "Визит в ближайшие дни",
-    bg: "bg-amber-50",
-    border: "border-amber-200",
-    dot: "bg-amber-500",
-    text: "text-amber-950",
+    tag: "Срочность: средняя",
+    title: "Покажитесь врачу в ближайшие дни",
+    box: "bg-amber-50 border-amber-400",
+    dot: "bg-amber-600",
+    titleColor: "text-amber-950",
+    textColor: "text-amber-900",
   },
   urgent_24h: {
-    label: "Осмотр врача в течение 24 часов",
-    bg: "bg-orange-50",
-    border: "border-orange-300",
+    tag: "Срочность: высокая",
+    title: "Нужен осмотр врача в течение 24 часов",
+    box: "bg-orange-50 border-orange-500",
     dot: "bg-orange-600",
-    text: "text-orange-950",
+    titleColor: "text-orange-950",
+    textColor: "text-orange-900",
   },
   emergency_103: {
-    label: "Экстренная помощь (103 / 112)",
-    bg: "bg-rose-50",
-    border: "border-rose-300",
-    dot: "bg-rose-600",
-    text: "text-rose-950",
+    tag: "Срочность: экстренная",
+    title: "Вызовите скорую: 103 или 112",
+    box: "bg-red-50 border-red-500",
+    dot: "bg-red-600",
+    titleColor: "text-red-900",
+    textColor: "text-red-900",
   },
 };
+
+const LOADING_STEPS = [
+  "Проверяем опасные признаки",
+  "Учитываем вашу медкарту и анализы",
+  "Три независимых ИИ-эксперта разбирают случай",
+  "Сводим мнения в один понятный ответ",
+];
 
 export function ConsiliumView({
   accountId,
   hasDocuments,
   onGoToDoctorView,
+  onGoToRecords,
+  onRedFlag,
+  onSos,
 }: Props) {
+  const [stage, setStage] = useState<Stage>("input");
   const [complaints, setComplaints] = useState("");
   const [questions, setQuestions] = useState<string[]>([]);
   const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [redFlag, setRedFlag] = useState<any | null>(null);
+  const [qIndex, setQIndex] = useState(0);
   const [result, setResult] = useState<any | null>(null);
-  const [loadingStage, setLoadingStage] = useState<string | null>(null);
-  const [elapsedSec, setElapsedSec] = useState<number>(0);
+  const [busy, setBusy] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [checkedQuestions, setCheckedQuestions] = useState<Record<number, boolean>>({});
+  const [copiedQuestions, setCopiedQuestions] = useState(false);
+  const [rating, setRating] = useState(0);
+  const [feedbackNote, setFeedbackNote] = useState("");
+  const [feedbackSaved, setFeedbackSaved] = useState(false);
+  const topRef = useRef<HTMLDivElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
-    if (!loadingStage) {
+    if (stage !== "loading") {
       setElapsedSec(0);
       return;
     }
     const id = setInterval(() => setElapsedSec((s) => s + 1), 1000);
     return () => clearInterval(id);
-  }, [loadingStage]);
+  }, [stage]);
 
-  // Interactive checklist & feedback
-  const [checkedQuestions, setCheckedQuestions] = useState<Record<number, boolean>>({});
-  const [copiedQuestions, setCopiedQuestions] = useState(false);
-  const [rating, setRating] = useState<number>(0);
-  const [feedbackNote, setFeedbackNote] = useState("");
-  const [feedbackSaved, setFeedbackSaved] = useState(false);
+  // При смене шага возвращаемся к началу и переводим фокус на заголовок (для экранного диктора)
+  useEffect(() => {
+    topRef.current?.scrollIntoView({ block: "start" });
+    headingRef.current?.focus();
+  }, [stage, qIndex]);
 
-  async function handleStartInterview() {
+  function addChip(label: string) {
+    setComplaints((prev) => (prev.trim() ? `${prev.trim()}, ${label.toLowerCase()}` : label));
+  }
+
+  async function handleStart() {
     if (!complaints.trim()) return;
-    setLoadingStage("Проверяем «красные флаги» и готовим уточняющие вопросы...");
+    setBusy(true);
     setErrorMsg(null);
-    setRedFlag(null);
     setResult(null);
-    setRating(0);
-    setFeedbackSaved(false);
     try {
       const res = await apiFetch<{
         red_flag_triggered: boolean;
-        red_flag: any;
+        red_flag: RedFlagInfo | null;
         questions: string[];
       }>("/consilium/interview", {
         method: "POST",
         body: JSON.stringify({ account_id: accountId, complaints }),
       });
-      if (res.red_flag_triggered) {
-        setRedFlag(res.red_flag);
-        setQuestions([]);
-      } else {
-        setQuestions(res.questions);
-        const init: Record<string, string> = {};
-        res.questions.forEach((q) => (init[q] = ""));
-        setAnswers(init);
+      if (res.red_flag_triggered && res.red_flag) {
+        onRedFlag(res.red_flag);
+        return;
       }
-    } catch (err: any) {
-      setErrorMsg(`Не удалось начать разбор: ${err.message}`);
+      const init: Record<string, string> = {};
+      res.questions.forEach((q) => (init[q] = ""));
+      setQuestions(res.questions);
+      setAnswers(init);
+      setQIndex(0);
+      if (res.questions.length === 0) {
+        await runConsilium(init);
+      } else {
+        setStage("interview");
+      }
+    } catch {
+      setErrorMsg("Не получилось связаться с сервером. Проверьте интернет и попробуйте ещё раз.");
     } finally {
-      setLoadingStage(null);
+      setBusy(false);
     }
   }
 
-  async function handleRunConsilium() {
-    setLoadingStage(
-      "Анонимизируем карту → независимо опрашиваем 3 модели (GPT, Claude, Gemini) → синтезируем заключение..."
-    );
+  async function runConsilium(finalAnswers: Record<string, string>) {
+    setStage("loading");
     setErrorMsg(null);
     try {
       const res = await apiFetch<any>("/consilium/run", {
@@ -125,20 +175,49 @@ export function ConsiliumView({
         body: JSON.stringify({
           account_id: accountId,
           complaints,
-          clarifications: answers,
+          clarifications: finalAnswers,
         }),
       });
       if (res.red_flag_triggered) {
-        setRedFlag(res.red_flag);
-        setResult(null);
-      } else {
-        setResult(res);
+        onRedFlag(res.red_flag || {});
+        setStage("interview");
+        return;
       }
-    } catch (err: any) {
-      setErrorMsg(`Ошибка работы ИИ-консилиума: ${err.message}`);
-    } finally {
-      setLoadingStage(null);
+      setResult(res);
+      setCheckedQuestions({});
+      setRating(0);
+      setFeedbackSaved(false);
+      setStage("result");
+    } catch {
+      setErrorMsg("Разбор не удался. Попробуйте ещё раз через минуту.");
+      setStage(questions.length ? "interview" : "input");
     }
+  }
+
+  function goNext(answerValue?: string) {
+    const q = questions[qIndex];
+    const next = { ...answers, [q]: answerValue ?? answers[q] ?? "" };
+    setAnswers(next);
+    if (qIndex + 1 < questions.length) {
+      setQIndex(qIndex + 1);
+    } else {
+      void runConsilium(next);
+    }
+  }
+
+  function goBack() {
+    if (stage === "interview" && qIndex > 0) setQIndex(qIndex - 1);
+    else setStage("input");
+  }
+
+  function resetAll() {
+    setStage("input");
+    setComplaints("");
+    setQuestions([]);
+    setAnswers({});
+    setQIndex(0);
+    setResult(null);
+    setErrorMsg(null);
   }
 
   async function handleCopyQuestions() {
@@ -150,7 +229,7 @@ export function ConsiliumView({
       setCopiedQuestions(true);
       setTimeout(() => setCopiedQuestions(false), 2200);
     } catch {
-      // ignore
+      // буфер обмена может быть недоступен
     }
   }
 
@@ -163,461 +242,478 @@ export function ConsiliumView({
       });
       setFeedbackSaved(true);
     } catch {
-      // ignore
+      // не мешаем пользователю, если отзыв не ушёл
     }
   }
 
-  const urgencyInfo =
-    URGENCY_META[result?.synthesis?.urgency_level || "soon_days"] ||
-    URGENCY_META.soon_days;
+  const errorBox = errorMsg && (
+    <div role="alert" className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-base text-rose-900">
+      {errorMsg}
+    </div>
+  );
 
-  return (
-    <div className="space-y-6">
-      {/* Main Input Card */}
-      <section className="bg-white border border-slate-200/90 rounded-3xl p-5 sm:p-7 shadow-sm">
-        <div className="flex items-start gap-3">
-          <div className="w-10 h-10 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
-            <SparklesIcon className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-lg font-bold text-slate-900">
-              ИИ-консилиум из 3 независимых моделей
-            </h2>
-            <p className="text-sm text-slate-600 mt-0.5 leading-relaxed">
-              Опишите, что вас беспокоит. Система сначала проверит экстренные «красные флаги», затем обезличенно сопоставит жалобу с вашей медкартой и соберёт мнения трёх независимых нейросетей.
+  // ---------- ШАГ 1. Что вас беспокоит ----------
+  if (stage === "input") {
+    return (
+      <div ref={topRef} className="grid gap-6 lg:grid-cols-3 lg:items-start scroll-mt-24">
+        <section className="lg:col-span-2 bg-white rounded-3xl border border-slate-200 p-5 sm:p-8 lg:p-10 flex flex-col gap-5">
+          <div className="space-y-2">
+            <h1
+              ref={headingRef}
+              tabIndex={-1}
+              className="text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-900 focus:outline-none"
+            >
+              Что вас беспокоит?
+            </h1>
+            <p className="text-base sm:text-lg text-slate-600 leading-relaxed">
+              Опишите своими словами. Подскажем, насколько это срочно, что делать сейчас и к какому врачу идти.
             </p>
           </div>
-        </div>
-
-        {!hasDocuments && (
-          <div className="mt-4 px-3.5 py-2.5 rounded-xl bg-sky-50 border border-sky-200/80 text-xs text-sky-900">
-            Совет: если загрузить хотя бы 1 бланк анализа во вкладке «Медкарта», консилиум учтёт ваши биомаркеры и лекарства — разбор будет намного точнее.
+          <label htmlFor="complaints" className="sr-only">
+            Опишите симптомы
+          </label>
+          <textarea
+            id="complaints"
+            rows={4}
+            value={complaints}
+            onChange={(e) => setComplaints(e.target.value)}
+            placeholder="Например: со вчерашнего вечера болит голова, давит на виски…"
+            className="w-full rounded-2xl border-2 border-slate-300 bg-white px-4 py-3.5 text-lg text-slate-900 placeholder:text-slate-500 focus:outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-600/30"
+          />
+          <div className="flex flex-wrap gap-2" aria-label="Частые жалобы">
+            {SYMPTOM_CHIPS.map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                onClick={() => addChip(chip)}
+                className="min-h-[44px] px-4 rounded-full border border-slate-300 bg-white text-base text-slate-800 hover:border-teal-600 hover:bg-teal-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+              >
+                {chip}
+              </button>
+            ))}
           </div>
-        )}
-
-        {/* Quick example chips */}
-        <div className="mt-4 flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() =>
-              setComplaints(
-                "Последние полтора месяца сильная утомляемость уже к обеду, зябкость рук, стали заметно выпадать волосы и периодически кружится голова при вставании."
-              )
-            }
-            className="text-xs bg-slate-100 hover:bg-teal-50 hover:text-teal-900 hover:border-teal-200 text-slate-700 px-3 py-1.5 rounded-full border border-slate-200 transition"
-          >
-            Пример: утомляемость и выпадение волос
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              setComplaints(
-                "Полчаса назад появилась сильная давящая боль за грудиной, отдаёт в левую руку и челюсть, выступил холодный пот."
-              )
-            }
-            className="text-xs bg-rose-50 hover:bg-rose-100 text-rose-800 px-3 py-1.5 rounded-full border border-rose-200 transition"
-          >
-            Тест «Красного флага»: боль за грудиной
-          </button>
-        </div>
-
-        <textarea
-          rows={3}
-          value={complaints}
-          onChange={(e) => setComplaints(e.target.value)}
-          placeholder="Расскажите своими словами: что болит или беспокоит, как давно началось..."
-          className="mt-3.5 w-full rounded-2xl border border-slate-300 px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-transparent transition"
-        />
-
-        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3">
-          <button
-            type="button"
-            disabled={!!loadingStage || !complaints.trim()}
-            onClick={handleStartInterview}
-            className="px-5 py-2.5 rounded-xl bg-teal-700 text-white text-sm font-semibold hover:bg-teal-800 disabled:opacity-50 shadow-sm transition"
-          >
-            Шаг 1: Проверить и уточнить детали
-          </button>
-          <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
-            <ShieldCheckIcon className="w-4 h-4 text-teal-600" />
-            ФИО и личные данные не покидают ваш контур
-          </span>
-        </div>
-
-        {/* Animated Progress Banner with Live Timer */}
-        {loadingStage && (
-          <div className="mt-4 p-4 rounded-2xl bg-teal-50/70 border border-teal-200 flex items-center justify-between gap-3 text-sm text-teal-950">
-            <div className="flex items-center gap-3">
-              <span className="w-4 h-4 rounded-full border-2 border-teal-700 border-t-transparent animate-spin shrink-0" />
-              <span>{loadingStage}</span>
-            </div>
-            <span className="text-xs font-mono font-semibold text-teal-800 bg-white/80 px-2.5 py-1 rounded-lg border border-teal-200 shrink-0">
-              {elapsedSec} сек
-            </span>
-          </div>
-        )}
-
-        {errorMsg && (
-          <div className="mt-4 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-900">
-            {errorMsg}
-          </div>
-        )}
-
-        {/* Step 2: Clarifying Interview */}
-        {questions.length > 0 && !redFlag && (
-          <div className="mt-6 pt-6 border-t border-slate-200 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900">
-                Шаг 2: Короткие уточнения (как на приёме у врача)
-              </h3>
-              <span className="text-xs text-slate-500">Можно отвечать кратко</span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              {questions.map((q, idx) => (
-                <div key={q} className="bg-slate-50/80 border border-slate-200/80 rounded-2xl p-3.5">
-                  <label className="block text-xs font-semibold text-slate-700 mb-2">
-                    {idx + 1}. {q}
-                  </label>
-                  <input
-                    type="text"
-                    value={answers[q] || ""}
-                    onChange={(e) =>
-                      setAnswers((prev) => ({ ...prev, [q]: e.target.value }))
-                    }
-                    placeholder="Ваш ответ..."
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
-                  />
-                </div>
-              ))}
-            </div>
+          {errorBox}
+          <div className="flex flex-col sm:flex-row sm:items-center gap-4">
             <button
               type="button"
-              disabled={!!loadingStage}
-              onClick={handleRunConsilium}
-              className="w-full sm:w-auto px-6 py-3 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 disabled:opacity-50 shadow-sm transition"
+              disabled={busy || !complaints.trim()}
+              onClick={handleStart}
+              className="min-h-[56px] px-8 rounded-2xl bg-teal-700 text-white text-lg font-bold hover:bg-teal-800 disabled:opacity-50 focus:outline-none focus-visible:ring-4 focus-visible:ring-teal-300"
             >
-              Созвать ИИ-консилиум (3 модели + Председатель)
+              {busy ? "Проверяем…" : "Проверить симптомы"}
+            </button>
+            <span className="inline-flex items-center gap-2 text-sm text-slate-600">
+              <ShieldCheckIcon className="w-5 h-5 text-teal-700" />
+              Без ФИО и паспорта. Данные обезличены.
+            </span>
+          </div>
+        </section>
+
+        <aside className="flex flex-col gap-4">
+          <div className="hidden lg:flex bg-white rounded-3xl border border-slate-200 p-6 flex-col gap-3">
+            <h2 className="text-lg font-bold text-slate-900">Как это работает</h2>
+            <p className="text-base text-slate-700">
+              <b>1.</b> Опишите, что беспокоит, и ответьте на несколько коротких вопросов.
+            </p>
+            <p className="text-base text-slate-700">
+              <b>2.</b> Узнайте, насколько срочно, вероятную причину и что можно сделать сейчас.
+            </p>
+            <p className="text-base text-slate-700">
+              <b>3.</b> Покажите врачу готовый лист: жалобы, лекарства, анализы.
+            </p>
+          </div>
+          {!hasDocuments && (
+            <button
+              type="button"
+              onClick={onGoToRecords}
+              className="text-left rounded-3xl bg-teal-50 border border-teal-100 px-5 py-4 flex items-center justify-between gap-3 hover:bg-teal-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+            >
+              <span>
+                <span className="block text-base font-bold text-slate-900">Есть свежие анализы?</span>
+                <span className="block text-sm text-slate-700">Добавьте их, и разбор будет точнее</span>
+              </span>
+              <span aria-hidden="true" className="text-2xl text-teal-700">›</span>
+            </button>
+          )}
+          <div className="rounded-3xl border-2 border-red-200 bg-white px-5 py-4">
+            <p className="text-base font-bold text-red-700">Боль в груди, онемение, трудно дышать?</p>
+            <button
+              type="button"
+              onClick={onSos}
+              className="mt-1 min-h-[44px] text-base font-bold text-red-700 underline underline-offset-4"
+            >
+              Не ждите разбора, звоните 103
             </button>
           </div>
+        </aside>
+      </div>
+    );
+  }
+
+  // ---------- ШАГ 2. Уточняющие вопросы по одному ----------
+  if (stage === "interview") {
+    const q = questions[qIndex];
+    const quick = isYesNoQuestion(q) ? QUICK_ANSWERS : ["Не знаю"];
+    const progress = Math.round(((qIndex + 1) / Math.max(1, questions.length)) * 100);
+    return (
+      <div ref={topRef} className="max-w-2xl mx-auto scroll-mt-24">
+        <section className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-8 flex flex-col gap-5">
+          <div className="flex items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={goBack}
+              className="min-h-[44px] -ml-2 px-2 inline-flex items-center gap-1 text-base font-semibold text-teal-700 hover:text-teal-900"
+            >
+              <ChevronLeftIcon className="w-5 h-5" />
+              Назад
+            </button>
+            <span className="text-sm font-semibold text-slate-600">
+              Вопрос {qIndex + 1} из {questions.length}
+            </span>
+          </div>
+          <div
+            className="h-2 rounded-full bg-slate-200 overflow-hidden"
+            role="progressbar"
+            aria-valuenow={progress}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="Прогресс опроса"
+          >
+            <div className="h-full bg-teal-700 rounded-full transition-all" style={{ width: `${progress}%` }} />
+          </div>
+          <h1
+            ref={headingRef}
+            tabIndex={-1}
+            className="text-2xl sm:text-3xl font-extrabold leading-snug text-slate-900 focus:outline-none"
+          >
+            {q}
+          </h1>
+          <div className={`grid gap-3 ${quick.length === 3 ? "grid-cols-3" : "grid-cols-1 sm:max-w-[200px]"}`}>
+            {quick.map((a) => (
+              <button
+                key={a}
+                type="button"
+                onClick={() => goNext(a)}
+                className={`min-h-[56px] rounded-2xl border-2 text-lg font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${
+                  answers[q] === a
+                    ? "border-teal-700 bg-teal-50 text-teal-900"
+                    : "border-slate-300 bg-white text-slate-900 hover:border-teal-600"
+                }`}
+              >
+                {a}
+              </button>
+            ))}
+          </div>
+          <div>
+            <label htmlFor="answer" className="block text-sm font-semibold text-slate-700 mb-1.5">
+              {quick.length === 3 ? "Или ответьте своими словами" : "Ваш ответ"}
+            </label>
+            <input
+              id="answer"
+              type="text"
+              value={QUICK_ANSWERS.includes(answers[q] || "") ? "" : answers[q] || ""}
+              onChange={(e) => setAnswers((prev) => ({ ...prev, [q]: e.target.value }))}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") goNext();
+              }}
+              placeholder="Например: со вчерашнего вечера"
+              className="w-full min-h-[52px] rounded-2xl border-2 border-slate-300 px-4 text-lg focus:outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-600/30"
+            />
+          </div>
+          {errorBox}
+          <div className="flex flex-col sm:flex-row gap-3">
+            <button
+              type="button"
+              onClick={() => goNext()}
+              className="min-h-[56px] px-8 rounded-2xl bg-teal-700 text-white text-lg font-bold hover:bg-teal-800 focus:outline-none focus-visible:ring-4 focus-visible:ring-teal-300"
+            >
+              {qIndex + 1 < questions.length ? "Далее" : "Получить разбор"}
+            </button>
+            <button
+              type="button"
+              onClick={() => goNext("")}
+              className="min-h-[48px] px-5 rounded-2xl text-base font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              Пропустить вопрос
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={onSos}
+            className="self-start min-h-[44px] text-base font-semibold text-red-700 underline underline-offset-4"
+          >
+            Стало резко хуже? Позвонить 103
+          </button>
+        </section>
+      </div>
+    );
+  }
+
+  // ---------- Ожидание разбора ----------
+  if (stage === "loading") {
+    const activeStep = Math.min(LOADING_STEPS.length - 1, Math.floor(elapsedSec / 6));
+    return (
+      <div ref={topRef} className="max-w-2xl mx-auto scroll-mt-24">
+        <section
+          className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 flex flex-col gap-5"
+          aria-live="polite"
+          aria-busy="true"
+        >
+          <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-extrabold text-slate-900 focus:outline-none">
+            Разбираем вашу ситуацию
+          </h1>
+          <p className="text-base text-slate-600">Обычно это занимает 20–40 секунд. Прошло {elapsedSec} сек.</p>
+          <ol className="space-y-3">
+            {LOADING_STEPS.map((step, i) => (
+              <li key={step} className="flex items-center gap-3 text-base">
+                {i < activeStep ? (
+                  <span className="w-6 h-6 rounded-full bg-teal-700 text-white text-sm flex items-center justify-center" aria-hidden="true">
+                    ✓
+                  </span>
+                ) : i === activeStep ? (
+                  <span className="w-6 h-6 rounded-full border-[3px] border-teal-700 border-t-transparent animate-spin" aria-hidden="true" />
+                ) : (
+                  <span className="w-6 h-6 rounded-full border-2 border-slate-300" aria-hidden="true" />
+                )}
+                <span className={i <= activeStep ? "text-slate-900 font-medium" : "text-slate-500"}>{step}</span>
+              </li>
+            ))}
+          </ol>
+          <p className="text-sm text-slate-600">
+            Если за это время стало резко хуже, не ждите:{" "}
+            <button type="button" onClick={onSos} className="font-semibold text-red-700 underline">
+              позвоните 103
+            </button>
+            .
+          </p>
+        </section>
+      </div>
+    );
+  }
+
+  // ---------- ШАГ 3. Результат ----------
+  const synth = result?.synthesis || {};
+  const urgency = URGENCY_META[synth.urgency_level] || URGENCY_META.soon_days;
+  const isEmergency = synth.urgency_level === "emergency_103";
+  const hyps: any[] = synth.differential_hypotheses || [];
+  const top = hyps[0];
+  const others = hyps.slice(1, 4);
+  const selfCare: string[] = synth.self_care_now || [];
+  const doNot: string[] = synth.do_not_do || [];
+  const callIf: string[] = synth.call_emergency_if || [];
+  const doctorQuestions: string[] = synth.questions_for_doctor || [];
+
+  return (
+    <div ref={topRef} className="flex flex-col gap-5 scroll-mt-24">
+      <section className={`rounded-3xl border-2 p-5 sm:p-7 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 ${urgency.box}`}>
+        <div className="flex flex-col gap-2">
+          <span className={`inline-flex items-center gap-2 text-sm font-bold uppercase tracking-wide ${urgency.textColor}`}>
+            <span aria-hidden="true" className={`w-3 h-3 rounded-full ${urgency.dot}`} />
+            {urgency.tag}
+          </span>
+          <h1
+            ref={headingRef}
+            tabIndex={-1}
+            className={`text-2xl sm:text-3xl font-extrabold leading-tight focus:outline-none ${urgency.titleColor}`}
+          >
+            {urgency.title}
+          </h1>
+          {synth.urgency_explanation && (
+            <p className={`text-base leading-relaxed ${urgency.textColor}`}>{synth.urgency_explanation}</p>
+          )}
+          {synth.recommended_specialist && !isEmergency && (
+            <p className={`text-base font-semibold ${urgency.textColor}`}>К кому идти: {synth.recommended_specialist}</p>
+          )}
+        </div>
+        {isEmergency ? (
+          <a
+            href="tel:103"
+            className="shrink-0 min-h-[56px] px-7 rounded-2xl bg-red-700 text-white text-lg font-bold inline-flex items-center justify-center gap-2"
+          >
+            <PhoneIcon className="w-6 h-6" />
+            Позвонить 103
+          </a>
+        ) : (
+          <button
+            type="button"
+            onClick={onGoToDoctorView}
+            className="shrink-0 min-h-[56px] px-7 rounded-2xl bg-teal-700 text-white text-lg font-bold hover:bg-teal-800"
+          >
+            Собрать лист для врача
+          </button>
         )}
       </section>
 
-      {/* EMERGENCY RED FLAG STOP SCREEN */}
-      {redFlag && (
-        <section className="bg-gradient-to-br from-rose-600 to-rose-700 text-white rounded-3xl p-6 sm:p-7 shadow-lg space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="inline-flex items-center gap-2 text-xs uppercase font-bold tracking-wider bg-white/20 px-3.5 py-1.5 rounded-full">
-              <AlertTriangleIcon className="w-4 h-4" />
-              Экстренный сигнал («Красный флаг»)
-            </div>
-            <a
-              href="tel:103"
-              className="px-5 py-2.5 rounded-xl bg-white text-rose-700 font-bold text-sm shadow hover:bg-rose-50 transition"
-            >
-              Позвонить 103 (Скорая помощь)
-            </a>
-          </div>
-          <h3 className="text-xl font-bold">{redFlag.title}</h3>
-          <p className="text-sm sm:text-base leading-relaxed text-rose-50">
-            {redFlag.immediate_message}
-          </p>
-          <div className="bg-rose-900/40 border border-white/15 rounded-2xl p-4">
-            <div className="font-bold text-sm mb-2">
-              Чего КАТЕГОРИЧЕСКИ НЕ делать до приезда скорой:
-            </div>
-            <ul className="list-disc pl-5 space-y-1.5 text-sm text-rose-50">
-              {redFlag.strictly_do_not?.map((item: string) => (
-                <li key={item}>{item}</li>
-              ))}
-            </ul>
-          </div>
-        </section>
-      )}
-
-      {/* CONSILIUM SYNTHESIS CARD */}
-      {result && !redFlag && (
-        <section className="bg-white border border-slate-200/90 rounded-3xl p-5 sm:p-7 shadow-sm space-y-6">
-          {/* Header + Urgency Traffic Light */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-5 border-b border-slate-100">
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-xl font-bold text-slate-900">
-                  Итоговая картина консилиума
-                </h3>
-                {result.synthesis?.demo_mode && (
-                  <span className="text-[11px] bg-amber-100 text-amber-900 px-2.5 py-0.5 rounded-full font-semibold">
-                    Демо-режим (без ключа OpenRouter)
-                  </span>
-                )}
+      <div className="grid gap-5 lg:grid-cols-3 lg:items-start">
+        <div className="lg:col-span-2 flex flex-col gap-5">
+          {top && (
+            <section className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 flex flex-col gap-3">
+              <h2 className="text-lg font-bold text-slate-900">Вероятный диагноз</h2>
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="text-xl font-bold text-slate-900">{top.condition}</span>
+                <span className="text-2xl font-extrabold text-teal-800">{top.probability_percent}%</span>
               </div>
-              <p className="text-xs text-slate-500 mt-1">
-                Участвовали модели: {result.models_used?.join(" • ")}
-              </p>
-            </div>
-            <div
-              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-2xl border ${urgencyInfo.bg} ${urgencyInfo.border} ${urgencyInfo.text}`}
-            >
-              <span className={`w-2.5 h-2.5 rounded-full ${urgencyInfo.dot}`} />
-              <span className="text-xs font-bold">{urgencyInfo.label}</span>
-            </div>
-          </div>
-
-          {/* Calm Summary */}
-          <div className="p-5 rounded-2xl bg-gradient-to-br from-teal-50/90 to-emerald-50/40 border border-teal-200/80">
-            <div className="text-xs font-bold uppercase tracking-wider text-teal-800 mb-1.5">
-              Спокойное резюме ситуации
-            </div>
-            <p className="text-sm sm:text-base text-slate-800 leading-relaxed">
-              {result.synthesis?.calm_summary}
-            </p>
-          </div>
-
-          {/* Ranked Probable Conditions (%) */}
-          {result.synthesis?.differential_hypotheses?.length > 0 && (
-            <div className="p-5 rounded-2xl bg-white border border-slate-200 space-y-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h4 className="text-sm font-bold text-slate-900">
-                    Вероятные состояния (от наиболее к наименее вероятному)
-                  </h4>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    Ориентировочная вероятностная оценка консилиума для обсуждения с врачом — не является официальным диагнозом
+              <div className="h-2.5 rounded-full bg-slate-200 overflow-hidden" aria-hidden="true">
+                <div
+                  className="h-full rounded-full bg-teal-700"
+                  style={{ width: `${Math.min(100, Math.max(4, top.probability_percent || 0))}%` }}
+                />
+              </div>
+              {top.rationale && <p className="text-base text-slate-700 leading-relaxed">{top.rationale}</p>}
+              {others.length > 0 && (
+                <div className="pt-1">
+                  <p className="text-base text-slate-700">
+                    <span className="font-semibold">Также возможно: </span>
+                    {others.map((h) => `${h.condition} (${h.probability_percent}%)`).join(", ")}.
                   </p>
                 </div>
-              </div>
-              <div className="space-y-3">
-                {result.synthesis.differential_hypotheses.map(
-                  (hyp: any, idx: number) => (
-                    <div
-                      key={idx}
-                      className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/80 space-y-2"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-teal-700 text-white text-[11px] font-bold shrink-0">
-                            {idx + 1}
-                          </span>
-                          <span className="text-sm font-bold text-slate-900">
-                            {hyp.condition}
-                          </span>
-                          {hyp.models_agreement && (
-                            <span className="text-[11px] bg-teal-50 text-teal-800 border border-teal-200 px-2 py-0.5 rounded-full font-medium">
-                              {hyp.models_agreement}
-                            </span>
-                          )}
-                        </div>
-                        <span className="text-base font-extrabold text-teal-800 shrink-0">
-                          {hyp.probability_percent}%
-                        </span>
-                      </div>
-                      <div className="h-2 w-full rounded-full bg-slate-200 overflow-hidden">
-                        <div
-                          className={`h-full rounded-full ${
-                            idx === 0
-                              ? "bg-teal-600"
-                              : idx === 1
-                              ? "bg-teal-500/80"
-                              : "bg-slate-400"
-                          }`}
-                          style={{
-                            width: `${Math.min(100, Math.max(4, hyp.probability_percent || 0))}%`,
-                          }}
-                        />
-                      </div>
-                      {hyp.rationale && (
-                        <p className="text-xs text-slate-600 leading-relaxed">
-                          {hyp.rationale}
-                        </p>
-                      )}
-                    </div>
-                  )
-                )}
-              </div>
-            </div>
+              )}
+              <p className="text-sm text-slate-600">Окончательный диагноз ставит врач на очном приёме.</p>
+            </section>
           )}
 
-          {/* Routing & Urgency */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80">
-              <div className="text-xs font-semibold text-slate-500 uppercase">
-                К какому врачу обратиться
-              </div>
-              <div className="mt-1.5 text-sm font-bold text-slate-900 flex items-start gap-2">
-                <StethoscopeIcon className="w-5 h-5 text-teal-700 shrink-0 mt-0.5" />
-                <span>{result.synthesis?.recommended_specialist}</span>
-              </div>
-            </div>
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80">
-              <div className="text-xs font-semibold text-slate-500 uppercase">
-                Рекомендуемые сроки визита
-              </div>
-              <div className="mt-1.5 text-sm font-semibold text-slate-800">
-                {result.synthesis?.urgency_explanation}
-              </div>
-            </div>
+          <div className="grid gap-5 sm:grid-cols-2">
+            {selfCare.length > 0 && (
+              <section className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6">
+                <h2 className="text-lg font-bold text-slate-900 mb-2">Чем помочь себе сейчас</h2>
+                <ul className="space-y-2 list-disc pl-5 text-base text-slate-800 leading-relaxed">
+                  {selfCare.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            {doNot.length > 0 && (
+              <section className="rounded-3xl border border-rose-200 bg-rose-50 p-5 sm:p-6">
+                <h2 className="text-lg font-bold text-rose-950 mb-2">Чего не делать</h2>
+                <ul className="space-y-2 list-disc pl-5 text-base text-rose-950 leading-relaxed">
+                  {doNot.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </section>
+            )}
           </div>
 
-          {/* Consensus vs Divergence */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="p-4 rounded-2xl border border-emerald-200/90 bg-emerald-50/35">
-              <div className="flex items-center gap-2 text-sm font-bold text-emerald-950 mb-2.5">
-                <CheckCircleIcon className="w-4 h-4 text-emerald-600" />
-                В чём 3 модели сошлись
-              </div>
-              <ul className="space-y-1.5 text-xs sm:text-sm text-slate-800 list-disc pl-4">
-                {result.synthesis?.consensus_points?.map((pt: string) => (
-                  <li key={pt}>{pt}</li>
-                ))}
-              </ul>
-            </div>
-            <div className="p-4 rounded-2xl border border-amber-200/90 bg-amber-50/35">
-              <div className="flex items-center gap-2 text-sm font-bold text-amber-950 mb-2.5">
-                <AlertTriangleIcon className="w-4 h-4 text-amber-600" />
-                Где мнения или акценты разошлись
-              </div>
-              <ul className="space-y-1.5 text-xs sm:text-sm text-slate-800 list-disc pl-4">
-                {result.synthesis?.divergence_points?.map((pt: string) => (
-                  <li key={pt}>{pt}</li>
-                ))}
-              </ul>
-            </div>
-          </div>
-
-          {/* Strictly DO NOT DO */}
-          <div className="p-4 sm:p-5 rounded-2xl border border-rose-200 bg-rose-50/60">
-            <div className="text-sm font-bold text-rose-950 mb-2">
-              Чего НЕ делать до очного осмотра врача:
-            </div>
-            <ul className="list-disc pl-5 space-y-1.5 text-xs sm:text-sm text-rose-950">
-              {result.synthesis?.do_not_do?.map((pt: string) => (
-                <li key={pt}>{pt}</li>
-              ))}
-            </ul>
-          </div>
-
-          {/* Interactive Doctor Questions Checklist */}
-          <div className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-slate-50/70">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-              <div className="text-sm font-bold text-slate-900">
-                Чек-лист вопросов для вашего очного приёма
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleCopyQuestions}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                >
-                  <CopyIcon className="w-3.5 h-3.5" />
-                  {copiedQuestions ? "Скопировано!" : "Скопировать список"}
-                </button>
-                <button
-                  type="button"
-                  onClick={onGoToDoctorView}
-                  className="px-3 py-1.5 rounded-lg bg-teal-700 text-white text-xs font-medium hover:bg-teal-800"
-                >
-                  Собрать сводку для врача →
-                </button>
-              </div>
-            </div>
-            <div className="space-y-2">
-              {result.synthesis?.questions_for_doctor?.map(
-                (q: string, idx: number) => (
-                  <label
-                    key={q}
-                    className="flex items-start gap-2.5 p-2.5 rounded-xl bg-white border border-slate-200/80 cursor-pointer hover:border-teal-300 transition"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={!!checkedQuestions[idx]}
-                      onChange={() =>
-                        setCheckedQuestions((prev) => ({
-                          ...prev,
-                          [idx]: !prev[idx],
-                        }))
-                      }
-                      className="mt-0.5 rounded text-teal-700 focus:ring-teal-600"
-                    />
-                    <span
-                      className={`text-xs sm:text-sm ${
-                        checkedQuestions[idx]
-                          ? "line-through text-slate-400"
-                          : "text-slate-800"
-                      }`}
-                    >
-                      {q}
-                    </span>
-                  </label>
-                )
-              )}
-            </div>
-          </div>
-
-          {/* Individual Expert Opinions Accordion */}
-          <details className="rounded-2xl border border-slate-200 p-4 text-xs">
-            <summary className="cursor-pointer font-semibold text-slate-800 select-none">
-              Раскрыть независимые ответы каждой из 3 моделей до синтеза
+          <details className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 text-base">
+            <summary className="cursor-pointer font-semibold text-slate-800 min-h-[28px]">
+              Как ИИ пришёл к выводу
             </summary>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mt-4">
-              {result.expert_opinions?.map((exp: any, i: number) => (
-                <div
-                  key={i}
-                  className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5"
-                >
-                  <div className="font-bold text-slate-900">{exp.expert_slot}</div>
-                  <div className="text-[11px] font-mono text-slate-500 break-all">
-                    {exp.model}
-                  </div>
-                  <div className="text-slate-700">
-                    <b>Врач:</b> {exp.recommended_specialist}
-                  </div>
-                  {exp.differential_hypotheses?.length > 0 && (
-                    <div className="space-y-1 pt-1">
-                      {exp.differential_hypotheses.map((h: any, hi: number) => (
-                        <div
-                          key={hi}
-                          className="flex items-center justify-between gap-2 bg-white px-2 py-1 rounded border border-slate-200/80"
-                        >
-                          <span className="text-slate-800 font-medium">
-                            {h.condition}
-                          </span>
-                          <span className="font-bold text-teal-800 shrink-0">
-                            {h.probability_percent}%
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  <ul className="list-disc pl-4 space-y-1 text-slate-700">
-                    {exp.hypotheses?.map((h: string) => (
-                      <li key={h}>{h}</li>
+            <div className="mt-4 space-y-4 text-slate-700">
+              {hyps.length > 1 && (
+                <div>
+                  <h3 className="font-semibold text-slate-900 mb-1">Все рассмотренные варианты</h3>
+                  <ul className="space-y-1">
+                    {hyps.map((h, i) => (
+                      <li key={i}>
+                        {h.condition} — {h.probability_percent}%
+                        {h.models_agreement ? ` (${h.models_agreement})` : ""}
+                      </li>
                     ))}
                   </ul>
                 </div>
-              ))}
+              )}
+              {synth.consensus_points?.length > 0 && (
+                <div>
+                  <h3 className="font-semibold text-slate-900 mb-1">В чём эксперты согласны</h3>
+                  <ul className="list-disc pl-5 space-y-1">
+                    {synth.consensus_points.map((pt: string) => (
+                      <li key={pt}>{pt}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {synth.divergence_points?.length > 0 && (
+                <div>
+                  <h3 className="font-semibold text-slate-900 mb-1">Где мнения разошлись</h3>
+                  <ul className="list-disc pl-5 space-y-1">
+                    {synth.divergence_points.map((pt: string) => (
+                      <li key={pt}>{pt}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {result?.expert_opinions?.length > 0 && (
+                <p className="text-sm text-slate-600">
+                  Разбор независимо выполнили {result.expert_opinions.length} ИИ-эксперта, итог свела модель-председатель.
+                  {synth.demo_mode ? " Сейчас включён демонстрационный режим: ответ составлен по шаблону." : ""}
+                </p>
+              )}
             </div>
           </details>
+        </div>
 
-          {/* Clinical QA User Feedback Widget */}
-          <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <aside className="flex flex-col gap-5">
+          {callIf.length > 0 && (
+            <section className="bg-white rounded-3xl border-2 border-red-300 p-5 sm:p-6">
+              <h2 className="text-lg font-bold text-red-700 mb-2">Сразу звоните 103, если</h2>
+              <ul className="space-y-2 list-disc pl-5 text-base text-slate-800 leading-relaxed">
+                {callIf.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          <section className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 flex flex-col gap-3">
+            <h2 className="text-lg font-bold text-slate-900">Подготовка к врачу</h2>
+            {doctorQuestions.length > 0 && (
+              <>
+                <p className="text-sm text-slate-600">Вопросы, которые стоит задать на приёме:</p>
+                <div className="space-y-2">
+                  {doctorQuestions.map((q, idx) => (
+                    <label
+                      key={q}
+                      className="flex items-start gap-3 p-3 rounded-2xl border border-slate-200 cursor-pointer hover:border-teal-400"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={!!checkedQuestions[idx]}
+                        onChange={() => setCheckedQuestions((prev) => ({ ...prev, [idx]: !prev[idx] }))}
+                        className="mt-1 w-5 h-5 accent-teal-700"
+                      />
+                      <span className={`text-base ${checkedQuestions[idx] ? "line-through text-slate-500" : "text-slate-800"}`}>
+                        {q}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyQuestions}
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-2xl border border-slate-300 bg-white text-base font-semibold text-slate-800 hover:bg-slate-50"
+                >
+                  <CopyIcon className="w-4 h-4" />
+                  {copiedQuestions ? "Скопировано" : "Скопировать вопросы"}
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={onGoToDoctorView}
+              className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-2xl bg-teal-700 text-white text-base font-bold hover:bg-teal-800"
+            >
+              <FileMedicalIcon className="w-5 h-5" />
+              Собрать лист для врача
+            </button>
+          </section>
+
+          <section className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 flex flex-col gap-3">
             {feedbackSaved ? (
-              <div className="text-xs font-medium text-emerald-700">
-                Спасибо! Ваша оценка сохранена в журнал контроля медицинского качества.
-              </div>
+              <p role="status" className="text-base text-emerald-800">Спасибо за оценку!</p>
             ) : (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-slate-600 font-medium">
-                  Помог ли разбор снизить тревожность и подготовиться к врачу?
-                </span>
-                <div className="flex items-center gap-1">
+              <>
+                <p className="text-base font-semibold text-slate-800">Разбор помог?</p>
+                <div className="flex gap-2" role="group" aria-label="Оценка от 1 до 5">
                   {[1, 2, 3, 4, 5].map((star) => (
                     <button
                       key={star}
                       type="button"
                       onClick={() => setRating(star)}
-                      className={`w-7 h-7 rounded-lg text-xs font-bold transition ${
-                        rating >= star
-                          ? "bg-amber-400 text-slate-900"
-                          : "bg-slate-100 text-slate-500 hover:bg-slate-200"
+                      aria-pressed={rating === star}
+                      aria-label={`Оценка ${star} из 5`}
+                      className={`w-11 h-11 rounded-xl text-base font-bold ${
+                        rating >= star ? "bg-amber-400 text-slate-900" : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                       }`}
                     >
                       {star}
@@ -625,32 +721,43 @@ export function ConsiliumView({
                   ))}
                 </div>
                 {rating > 0 && (
-                  <>
+                  <div className="flex flex-col gap-2">
+                    <label htmlFor="feedback-note" className="sr-only">
+                      Комментарий
+                    </label>
                     <input
+                      id="feedback-note"
                       type="text"
                       value={feedbackNote}
                       onChange={(e) => setFeedbackNote(e.target.value)}
                       placeholder="Комментарий (необязательно)"
-                      className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs"
+                      className="min-h-[44px] rounded-xl border border-slate-300 px-3 text-base"
                     />
                     <button
                       type="button"
                       onClick={handleSubmitFeedback}
-                      className="px-3 py-1 rounded-lg bg-slate-900 text-white text-xs font-medium"
+                      className="min-h-[44px] rounded-xl bg-slate-900 text-white text-base font-semibold"
                     >
                       Отправить
                     </button>
-                  </>
+                  </div>
                 )}
-              </div>
+              </>
             )}
-          </div>
+          </section>
+        </aside>
+      </div>
 
-          <p className="text-[11px] text-slate-400 leading-relaxed">
-            {result.synthesis?.disclaimer}
-          </p>
-        </section>
-      )}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <button
+          type="button"
+          onClick={resetAll}
+          className="self-start min-h-[44px] text-base font-semibold text-teal-700 hover:text-teal-900"
+        >
+          Описать другую жалобу
+        </button>
+        {synth.disclaimer && <p className="text-sm text-slate-600 max-w-2xl">{synth.disclaimer}</p>}
+      </div>
     </div>
   );
 }
