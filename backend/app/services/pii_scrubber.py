@@ -1,0 +1,227 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import re
+import pymupdf as fitz
+
+
+@dataclass
+class ScrubResult:
+    scrubbed_text: str
+    redacted_count: int = 0
+    redacted_types: list[str] = field(default_factory=list)
+    detected_birth_year: int | None = None
+    matched_spans: list[str] = field(default_factory=list)
+
+
+# Словарь стоп-слов, чтобы медицинские термины из 3 слов с заглавной не путались с ФИО
+MEDICAL_NON_NAME_WORDS = {
+    "Общий",
+    "Клинический",
+    "Анализ",
+    "Крови",
+    "Мочи",
+    "Биохимический",
+    "Тиреотропный",
+    "Гормон",
+    "Витамин",
+    "Железо",
+    "Ферритин",
+    "Глюкоза",
+    "Холестерин",
+    "Инвитро",
+    "Гемотест",
+    "Хеликс",
+    "Ситилаб",
+    "Лаборатория",
+    "Медицинский",
+    "Центр",
+    "Клиника",
+    "Результат",
+    "Исследования",
+    "Референсные",
+    "Значения",
+}
+
+
+# Паттерны прямых персональных данных РФ (ФИО, дата рождения, телефон, СНИЛС, ОМС, паспорт, адрес, ИНЗ заказа)
+PII_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
+    (
+        "birth_date",
+        re.compile(
+            r"(?:Дата\s*рождения|Д\.?\s*Р\.?)\s*[:\-–]?\s*(\d{2})[./\-](\d{2})[./\-](19\d{2}|20\d{2})",
+            re.IGNORECASE,
+        ),
+        r"Год рождения: \3 [ДЕНЬ И МЕСЯЦ СКРЫТЫ]",
+    ),
+    (
+        "labeled_fio",
+        re.compile(
+            r"((?:Пациент|ФИО|Ф\.И\.О\.|Заказчик|Плательщик|Обследуемый|Больной|Врач)\s*[:\-–]\s*)"
+            r"([А-ЯЁ][а-яё\-]+(?:\s+[А-ЯЁ][а-яё\-]+){1,2}|[А-ЯЁ]{2,}(?:\s+[А-ЯЁ]{2,}){1,2})",
+        ),
+        r"\1[ФИО СКРЫТО]",
+    ),
+    (
+        "patronymic_fio_mixed",
+        re.compile(
+            r"\b([А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?\s+[А-ЯЁ][а-яё]+\s+[А-ЯЁ][а-яё]*(?:ович|евич|ич|овна|евна|ична|инична))\b"
+        ),
+        "[ФИО СКРЫТО]",
+    ),
+    (
+        "patronymic_fio_caps",
+        re.compile(
+            r"\b([А-ЯЁ]{2,}(?:-[А-ЯЁ]{2,})?\s+[А-ЯЁ]{2,}\s+[А-ЯЁ]{2,}(?:ОВИЧ|ЕВИЧ|ИЧ|ОВНА|ЕВНА|ИЧНА|ИНИЧНА))\b"
+        ),
+        "[ФИО СКРЫТО]",
+    ),
+    (
+        "fio_with_initials",
+        re.compile(
+            r"\b([А-ЯЁ][а-яё]{2,}\s+[А-ЯЁ]\.\s*[А-ЯЁ]\.|[А-ЯЁ]\.\s*[А-ЯЁ]\.\s+[А-ЯЁ][а-яё]{2,})\b"
+        ),
+        "[ФИО СКРЫТО]",
+    ),
+    (
+        "snils",
+        re.compile(r"\b\d{3}-\d{3}-\d{3}[\s\-]?\d{2}\b"),
+        "[СНИЛС СКРЫТ]",
+    ),
+    (
+        "oms_policy",
+        re.compile(r"(?:Полис(?:\s*ОМС)?\s*[:№\-]?\s*)?\b\d{16}\b", re.IGNORECASE),
+        "[ПОЛИС СКРЫТ]",
+    ),
+    (
+        "passport_rf",
+        re.compile(
+            r"(?:Паспорт(?:\s*РФ)?\s*[:№\-]?\s*)\d{2}\s?\d{2}\s*(?:№\s*)?\d{6}",
+            re.IGNORECASE,
+        ),
+        "[ПАСПОРТ СКРЫТ]",
+    ),
+    (
+        "phone",
+        re.compile(
+            r"(?:\+7|8)[\s\-()]*\d{3}[\s\-()]*\d{3}[\s\-]*\d{2}[\s\-]*\d{2}\b"
+        ),
+        "[ТЕЛЕФОН СКРЫТ]",
+    ),
+    (
+        "email",
+        re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"),
+        "[EMAIL СКРЫТ]",
+    ),
+    (
+        "address",
+        re.compile(
+            r"(?:Адрес(?:\s*проживания|\s*регистрации)?\s*[:\-–]\s*[^\n]+|"
+            r"\b(?:г\.|город)\s*[А-ЯЁ][а-яё\-]+,\s*(?:ул\.|улица|пр-т|проспект|пер\.|бул\.|ш\.)\s*[^\n,;]+(?:,\s*(?:д\.|дом|корп\.|кв\.)\s*[^\n,;]+){1,3})",
+            re.IGNORECASE,
+        ),
+        "[АДРЕС СКРЫТ]",
+    ),
+    (
+        "lab_order_id",
+        re.compile(
+            r"(?:ИНЗ|Заказ|Номер\s*заказа|Штрих-?код|Заявка)\s*[№:\-–]?\s*[A-ZА-Я0-9\-]{5,20}",
+            re.IGNORECASE,
+        ),
+        "[НОМЕР ЗАКАЗА СКРЫТ]",
+    ),
+]
+
+
+def scrub_text_pii(raw_text: str) -> ScrubResult:
+    """
+    Удаляет прямые персональные данные (ФИО, телефон, email, паспорт, СНИЛС, полис, адрес, заказ)
+    в оперативной памяти до сохранения текста в БД или передачи в ИИ.
+    """
+    text = raw_text
+    total_count = 0
+    types_seen: list[str] = []
+    matched_spans: list[str] = []
+    birth_year: int | None = None
+
+    for pii_type, pattern, replacement in PII_PATTERNS:
+        matches = list(pattern.finditer(text))
+        if not matches:
+            continue
+
+        valid_matches = 0
+        for m in matches:
+            full_match = m.group(0)
+            if pii_type in ("patronymic_fio_mixed", "patronymic_fio_caps"):
+                words = {w.capitalize() for w in full_match.split()}
+                if words & MEDICAL_NON_NAME_WORDS:
+                    continue
+            if pii_type == "birth_date" and len(m.groups()) >= 3:
+                try:
+                    birth_year = int(m.group(3))
+                except ValueError:
+                    pass
+                matched_spans.append(full_match)
+            elif pii_type == "labeled_fio" and len(m.groups()) >= 2:
+                matched_spans.append(m.group(2))
+            else:
+                matched_spans.append(full_match)
+            valid_matches += 1
+
+        if valid_matches > 0:
+            text, count = pattern.subn(replacement, text)
+            total_count += count
+            if pii_type not in types_seen:
+                types_seen.append(pii_type)
+
+    return ScrubResult(
+        scrubbed_text=text,
+        redacted_count=total_count,
+        redacted_types=types_seen,
+        detected_birth_year=birth_year,
+        matched_spans=matched_spans,
+    )
+
+
+def scrub_pdf_bytes_in_memory(pdf_bytes: bytes) -> tuple[bytes, ScrubResult]:
+    """
+    Открывает PDF исключительно в RAM (без временных файлов на диске),
+    извлекает текст, находит координаты ПДн, физически выжигает их из PDF-потока
+    чёрными прямоугольниками (apply_redactions) и очищает метаданные документа.
+    """
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        pages_text: list[str] = []
+        for page in doc:
+            pages_text.append(page.get_text("text"))
+        full_raw_text = "\n".join(pages_text)
+
+        scrub_res = scrub_text_pii(full_raw_text)
+
+        # Выжигаем найденные фрагменты ПДн непосредственно из векторного/текстового слоя PDF
+        unique_spans = {s.strip() for s in scrub_res.matched_spans if len(s.strip()) >= 4}
+        for page in doc:
+            has_redactions = False
+            for span in unique_spans:
+                rects = page.search_for(span)
+                for rect in rects:
+                    page.add_redact_annot(rect, text="[СКРЫТО]", fill=(0, 0, 0), text_color=(1, 1, 1))
+                    has_redactions = True
+            if has_redactions:
+                page.apply_redactions()
+
+        # Очищаем встроенные PDF-метаданные (автор, заголовок, создатель)
+        doc.set_metadata({})
+        clean_pdf_bytes = doc.tobytes(garbage=4, deflate=True)
+        return clean_pdf_bytes, scrub_res
+    finally:
+        doc.close()
+
+
+def assert_outbound_payload_has_no_pii(text_payload: str) -> str:
+    """
+    Финальный шлюз безопасности перед отправкой запроса во внешние LLM (OpenRouter):
+    повторно прогоняет сериализованный JSON через PII-фильтр.
+    """
+    checked = scrub_text_pii(text_payload)
+    return checked.scrubbed_text

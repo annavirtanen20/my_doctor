@@ -1,0 +1,269 @@
+from __future__ import annotations
+
+import os
+
+# Изолируем автотесты от боевой БД и реальных трат OpenRouter из .env
+os.environ["DATABASE_URL"] = "sqlite:///./test_medvault.db"
+os.environ["OPENROUTER_API_KEY"] = ""
+
+import pymupdf as fitz
+from fastapi.testclient import TestClient
+import pytest
+
+from app.db.database import Base, engine
+from app.main import app
+from app.services.consilium import apply_regulatory_post_filter, enforce_max_urgency_rule
+from app.services.lab_parser import parse_lab_biomarkers
+from app.services.pii_scrubber import scrub_pdf_bytes_in_memory, scrub_text_pii
+from app.services.red_flags import check_red_flags
+
+
+@pytest.fixture(autouse=True)
+def reset_db():
+    Base.metadata.drop_all(bind=engine)
+    Base.metadata.create_all(bind=engine)
+    yield
+
+
+client = TestClient(app)
+
+
+def test_zero_pii_text_scrubber_removes_russian_fio_phone_and_order():
+    raw = (
+        "ООО ИНВИТРО\n"
+        "ИНЗ: 774123990\n"
+        "Пациент: Иванова Мария Сергеевна\n"
+        "Дата рождения: 14.05.1988\n"
+        "Телефон: +7 (916) 555-12-34\n"
+        "СНИЛС: 123-456-789 01\n"
+        "Адрес: г. Москва, ул. Профсоюзная, д. 42, кв. 15\n"
+        "Ферритин: 8.4 нг/мл (15.0 - 150.0)\n"
+    )
+    res = scrub_text_pii(raw)
+    assert "Иванова" not in res.scrubbed_text
+    assert "Мария" not in res.scrubbed_text
+    assert "Сергеевна" not in res.scrubbed_text
+    assert "555-12-34" not in res.scrubbed_text
+    assert "123-456-789" not in res.scrubbed_text
+    assert "Профсоюзная" not in res.scrubbed_text
+    assert "774123990" not in res.scrubbed_text
+    assert "14.05.1988" not in res.scrubbed_text
+    assert res.detected_birth_year == 1988
+    assert "Ферритин: 8.4 нг/мл" in res.scrubbed_text
+    assert res.redacted_count >= 5
+
+
+def test_in_memory_pdf_redaction_physically_strips_pii():
+    doc = fitz.open()
+    page = doc.new_page()
+    # Use ASCII/Cyrillic-compatible built-in font via insert_htmlbox for full Unicode PDF text layer
+    page.insert_htmlbox(
+        fitz.Rect(40, 40, 550, 400),
+        (
+            "<p>ООО ГЕМОТЕСТ</p>"
+            "<p>Пациент: Петров Алексей Владимирович</p>"
+            "<p>Телефон: +7 926 111-22-33</p>"
+            "<p>Дата взятия: 11.12.2026</p>"
+            "<p>ТТГ: 6.4 мЕд/л (0.4 - 4.0)</p>"
+            "<p>25-OH витамин D: 49.92 нмоль/л (75.0 - 250.0)</p>"
+        ),
+    )
+    raw_pdf = doc.tobytes()
+    doc.close()
+
+    clean_pdf, scrub = scrub_pdf_bytes_in_memory(raw_pdf)
+    assert "Петров" not in scrub.scrubbed_text
+    assert "111-22-33" not in scrub.scrubbed_text
+
+    # Verify the redacted binary PDF itself no longer contains the patient's surname in its text stream
+    reopened = fitz.open(stream=clean_pdf, filetype="pdf")
+    extracted_after = reopened[0].get_text("text")
+    reopened.close()
+    assert "Петров" not in extracted_after
+    assert "111-22-33" not in extracted_after
+    assert "6.4" in extracted_after
+
+
+def test_deterministic_biomarker_unit_conversion_and_outlier_flag():
+    sample = (
+        "25-OH витамин D: 49.92 нмоль/л (75.0 - 250.0)\n"
+        "Ферритин: 9.2 нг/мл (15 - 150)\n"
+        "Гемоглобин: 1450 г/л (120 - 160)\n"
+    )
+    parsed = {b.canonical_code: b for b in parse_lab_biomarkers(sample)}
+
+    # 49.92 nmol/L / 2.496 == 20.0 ng/mL
+    vit_d = parsed["VIT_D"]
+    assert vit_d.normalized_unit == "нг/мл"
+    assert abs(vit_d.normalized_value - 20.0) < 0.05
+    assert vit_d.status_flag == "low"
+
+    ferr = parsed["FERRITIN"]
+    assert ferr.normalized_value == 9.2
+    assert ferr.status_flag == "low"
+    assert ferr.needs_confirmation is False
+
+    # Implausible HGB 1450 g/L must require manual user confirmation
+    hgb = parsed["HGB"]
+    assert hgb.needs_confirmation is True
+
+
+def test_red_flags_intercept_life_threatening_cases():
+    acs = check_red_flags("Сильная давящая боль за грудиной, отдает в левую руку и холодный пот")
+    assert acs is not None
+    assert acs["code"] == "ACS_CHEST_PAIN"
+    assert acs["urgency_level"] == "emergency_103"
+
+    abdomen = check_red_flags("Резкая острая боль в животе справа полчаса назад")
+    assert abdomen is not None
+    assert abdomen["code"] == "ACUTE_ABDOMEN"
+    assert any("обезболивающие" in item.lower() for item in abdomen["strictly_do_not"])
+
+    stroke = check_red_flags("У мамы внезапно перекосило лицо и нарушилась речь")
+    assert stroke is not None
+    assert stroke["code"] == "STROKE_FAST"
+
+    calm = check_red_flags("Небольшая сухость кожи и ломкость ногтей последние два месяца")
+    assert calm is None
+
+
+def test_consilium_max_urgency_escalation_and_roszdravnadzor_post_filter():
+    experts = [
+        {"urgency_level": "routine_planned"},
+        {"urgency_level": "urgent_24h"},
+        {"urgency_level": "soon_days"},
+    ]
+    synth = {
+        "urgency_level": "routine_planned",
+        "calm_summary": "Начните приём амоксициллина 500 мг 3 раза в день.",
+        "likely_explanations": ["Тест"],
+    }
+    escalated = enforce_max_urgency_rule(experts, synth)
+    assert escalated["urgency_level"] == "urgent_24h"
+
+    filtered, modified = apply_regulatory_post_filter(escalated)
+    assert modified is True
+    assert "500 мг" not in filtered["calm_summary"]
+
+
+def test_end_to_end_api_flow_doctor_view_isolation_and_account_wipe():
+    acc_id = "test-anon-acc-001"
+
+    # 1. Save profile with anticoagulant medication
+    r_prof = client.post(
+        "/api/v1/profile",
+        json={
+            "account_id": acc_id,
+            "birth_year": 1985,
+            "sex": "female",
+            "allergies": ["Пенициллин"],
+            "chronic_conditions": ["Язвенная болезнь желудка в ремиссии"],
+            "current_medications": [{"name": "Эликвис", "dosage": "5 мг", "schedule": "2 раза в день"}],
+        },
+    )
+    assert r_prof.status_code == 200
+
+    # 2. Ingest lab text with FIO
+    r_doc = client.post(
+        "/api/v1/documents/ingest-text",
+        json={
+            "account_id": acc_id,
+            "title": "Анализ крови Иванова Анна Петровна",
+            "raw_text": "Пациент: Иванова Анна Петровна\nФерритин: 7.5 нг/мл (15 - 150)\nТТГ: 5.9 мЕд/л (0.4 - 4.0)",
+        },
+    )
+    assert r_doc.status_code == 200
+    doc_json = r_doc.json()
+    assert "Иванова" not in doc_json["title"]
+    assert "Иванова" not in doc_json["scrubbed_text_preview"]
+    assert len(doc_json["biomarkers"]) == 2
+
+    # 3. Run Consilium (demo fallback without API key) and verify NSAID bleeding warning is injected
+    r_cons = client.post(
+        "/api/v1/consilium/run",
+        json={
+            "account_id": acc_id,
+            "complaints": "Болит колено и слабость последние две недели",
+            "clarifications": {"Температура?": "36.6"},
+        },
+    )
+    assert r_cons.status_code == 200
+    cons_data = r_cons.json()
+    assert cons_data["red_flag_triggered"] is False
+    hyps = cons_data["synthesis"]["differential_hypotheses"]
+    assert len(hyps) >= 3
+    probs = [h["probability_percent"] for h in hyps]
+    assert probs == sorted(probs, reverse=True)
+    assert all(1 <= p <= 99 for p in probs)
+    for exp in cons_data["expert_opinions"]:
+        exp_probs = [h["probability_percent"] for h in exp["differential_hypotheses"]]
+        assert exp_probs == sorted(exp_probs, reverse=True)
+    do_not_joined = " ".join(cons_data["synthesis"]["do_not_do"]).lower()
+    assert "нпвс" in do_not_joined or "ибупрофен" in do_not_joined
+
+    # 4. Create Doctor View link and verify ZERO AI consilium opinions leak into Doctor View
+    r_share = client.post(
+        "/api/v1/doctor-share",
+        json={"account_id": acc_id, "mode": "doctor_view", "ttl_minutes": 30},
+    )
+    assert r_share.status_code == 200
+    token = r_share.json()["token"]
+
+    r_doc_view = client.get(f"/api/v1/doctor-share/{token}")
+    assert r_doc_view.status_code == 200
+    dv = r_doc_view.json()
+    assert "synthesis" not in dv
+    assert "expert_opinions" not in dv
+    assert "Пенициллин" in dv["patient_facts"]["allergies"]
+    assert len(dv["all_latest_biomarkers"]) == 2
+
+    # 5. Revoke link -> 404
+    client.delete(f"/api/v1/doctor-share/{token}")
+    assert client.get(f"/api/v1/doctor-share/{token}").status_code == 404
+
+    # 6. Permanent account wipe -> 404
+    assert client.delete(f"/api/v1/account/{acc_id}").status_code == 200
+    assert client.get(f"/api/v1/profile/{acc_id}").status_code == 404
+
+
+def test_interviewer_does_not_repeat_already_stated_temperature_or_onset():
+    r = client.post(
+        "/api/v1/consilium/interview",
+        json={
+            "account_id": "test-interview-001",
+            "complaints": (
+                "Утром почувствовал недомогание: головную боль, боль в суставах, сухость в носу. "
+                "Измерил температуру -37.5 Легкое першение в горле, несильный кашель."
+            ),
+        },
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert data["red_flag_triggered"] is False
+    qs_joined = " ".join(data["questions"]).lower()
+    assert "как давно" not in qs_joined
+    assert "повышалась ли температура" not in qs_joined
+    assert "измеряли ли вы температуру" not in qs_joined
+    assert len(data["questions"]) == 4
+
+    # Проверяем, что текст вопроса с «боль в груди» при отрицательном ответе НЕ вызывает ложный Red Flag
+    r_run = client.post(
+        "/api/v1/consilium/run",
+        json={
+            "account_id": "test-interview-001",
+            "complaints": (
+                "Утром почувствовал недомогание: головную боль, боль в суставах, сухость в носу. "
+                "Измерил температуру -37.5 Легкое першение в горле, несильный кашель."
+            ),
+            "clarifications": {
+                "Кашель сухой или с мокротой? Есть ли одышка, свисты или боль в груди при глубоком вдохе?": "Кашель сухой, боли в груди нет",
+                "Принимали ли вы уже какие-либо жаропонижающие?": "Нет",
+            },
+        },
+    )
+    assert r_run.status_code == 200
+    run_data = r_run.json()
+    assert run_data["red_flag_triggered"] is False
+    assert "ОРВИ" in run_data["synthesis"]["differential_hypotheses"][0]["condition"]
+
+

@@ -1,0 +1,631 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import secrets
+from typing import Any
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from sqlalchemy.orm import Session
+
+from app.core.config import mask_api_key, save_runtime_llm_config, settings
+from app.db.database import get_db
+from app.db.models import (
+    Account,
+    BiomarkerObservation,
+    ConsiliumSession,
+    DoctorShareLink,
+    MedicalDocument,
+)
+from app.schemas.api import (
+    BiomarkerOut,
+    ConsiliumRunRequest,
+    DoctorShareCreateRequest,
+    DoctorShareOut,
+    DocumentConfirmRequest,
+    DocumentOut,
+    FeedbackRequest,
+    InterviewRequest,
+    InterviewResponse,
+    ProfileResponse,
+    ProfileUpsertRequest,
+    TextDocumentIngestRequest,
+)
+from app.services.clinical_knowledge import filter_meaningful_items
+from app.services.consilium import generate_interview_questions, run_blind_consilium
+from app.services.lab_parser import (
+    build_patient_snapshot,
+    compute_age_range,
+    compute_bmi,
+    detect_document_date,
+    detect_lab_name,
+    parse_lab_biomarkers,
+)
+from app.services.pii_scrubber import scrub_pdf_bytes_in_memory, scrub_text_pii
+
+router = APIRouter()
+
+
+def _refresh_account_snapshot(db: Session, account: Account) -> Account:
+    docs = db.query(MedicalDocument).filter(MedicalDocument.account_id == account.id).all()
+    bios = db.query(BiomarkerObservation).filter(BiomarkerObservation.account_id == account.id).all()
+    account.snapshot_json = build_patient_snapshot(account, bios, docs)
+    db.add(account)
+    db.commit()
+    db.refresh(account)
+    return account
+
+
+def _account_to_profile_response(account: Account) -> ProfileResponse:
+    return ProfileResponse(
+        account_id=account.id,
+        birth_year=account.birth_year,
+        age_range=compute_age_range(account.birth_year),
+        sex=account.sex,
+        blood_type=account.blood_type,
+        height_cm=account.height_cm,
+        weight_kg=account.weight_kg,
+        bmi=compute_bmi(account.height_cm, account.weight_kg),
+        chronic_conditions=account.chronic_conditions or [],
+        allergies=account.allergies or [],
+        surgeries=account.surgeries or [],
+        current_medications=account.current_medications or [],
+        family_history=account.family_history or [],
+        emergency_contact_note=account.emergency_contact_note,
+        snapshot_json=account.snapshot_json or {},
+    )
+
+
+def _doc_to_out(doc: MedicalDocument) -> DocumentOut:
+    bios = [
+        BiomarkerOut(
+            id=b.id,
+            canonical_code=b.canonical_code,
+            display_name=b.display_name,
+            raw_name=b.raw_name,
+            raw_value=b.raw_value,
+            raw_unit=b.raw_unit,
+            normalized_value=b.normalized_value,
+            normalized_unit=b.normalized_unit,
+            ref_low=b.ref_low,
+            ref_high=b.ref_high,
+            status_flag=b.status_flag,
+            needs_confirmation=b.needs_confirmation,
+            confirmed_by_user=b.confirmed_by_user,
+            observed_date=b.observed_date,
+        )
+        for b in doc.biomarkers
+    ]
+    return DocumentOut(
+        id=doc.id,
+        title=doc.title,
+        doc_type=doc.doc_type,
+        lab_name=doc.lab_name,
+        doc_date=doc.doc_date,
+        scrubbed_text_preview=doc.scrubbed_text[:1200],
+        clinical_summary=doc.clinical_summary,
+        pii_redacted_count=doc.pii_redacted_count,
+        pii_redacted_types=doc.pii_redacted_types or [],
+        user_verified=doc.user_verified,
+        biomarkers=bios,
+    )
+
+
+@router.get("/health")
+def health_check() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "app_name": settings.app_name,
+        "zero_pii_mode": True,
+        "openrouter_configured": bool(settings.openrouter_api_key.strip()),
+        "key_masked": mask_api_key(settings.openrouter_api_key),
+        "consilium_models": [
+            settings.model_expert_1,
+            settings.model_expert_2,
+            settings.model_expert_3,
+        ],
+        "synthesizer_model": settings.model_synthesizer,
+    }
+
+
+@router.get("/settings/llm")
+def get_llm_settings() -> dict[str, Any]:
+    return {
+        "openrouter_configured": bool(settings.openrouter_api_key.strip()),
+        "key_masked": mask_api_key(settings.openrouter_api_key),
+        "openrouter_base_url": settings.openrouter_base_url,
+        "model_interviewer": settings.model_interviewer,
+        "model_expert_1": settings.model_expert_1,
+        "model_expert_2": settings.model_expert_2,
+        "model_expert_3": settings.model_expert_3,
+        "model_expert_fallback": settings.model_expert_fallback,
+        "model_synthesizer": settings.model_synthesizer,
+    }
+
+
+@router.post("/settings/llm")
+def update_llm_settings(payload: dict[str, Any]) -> dict[str, Any]:
+    updates: dict[str, str] = {}
+    if payload.get("clear_key") is True:
+        updates["openrouter_api_key"] = ""
+    elif isinstance(payload.get("openrouter_api_key"), str) and payload["openrouter_api_key"].strip():
+        updates["openrouter_api_key"] = payload["openrouter_api_key"].strip()
+
+    for field_name in (
+        "openrouter_base_url",
+        "model_interviewer",
+        "model_expert_1",
+        "model_expert_2",
+        "model_expert_3",
+        "model_expert_fallback",
+        "model_synthesizer",
+    ):
+        val = payload.get(field_name)
+        if isinstance(val, str) and val.strip():
+            updates[field_name] = val.strip()
+
+    if updates:
+        save_runtime_llm_config(updates)
+
+    return get_llm_settings()
+
+
+@router.post("/profile", response_model=ProfileResponse)
+def upsert_profile(payload: ProfileUpsertRequest, db: Session = Depends(get_db)) -> ProfileResponse:
+    account: Account | None = None
+    if payload.account_id:
+        account = db.query(Account).filter(Account.id == payload.account_id).first()
+
+    if account is None:
+        account = Account()
+        if payload.account_id:
+            account.id = payload.account_id
+        db.add(account)
+
+    if payload.birth_year is not None:
+        account.birth_year = payload.birth_year
+    if payload.sex is not None:
+        account.sex = payload.sex
+    if payload.blood_type is not None:
+        account.blood_type = payload.blood_type
+    if payload.height_cm is not None:
+        account.height_cm = payload.height_cm
+    if payload.weight_kg is not None:
+        account.weight_kg = payload.weight_kg
+
+    account.chronic_conditions = filter_meaningful_items(
+        [scrub_text_pii(x).scrubbed_text for x in payload.chronic_conditions if x.strip()]
+    )
+    account.allergies = filter_meaningful_items(
+        [scrub_text_pii(x).scrubbed_text for x in payload.allergies if x.strip()]
+    )
+    account.surgeries = filter_meaningful_items(
+        [scrub_text_pii(x).scrubbed_text for x in payload.surgeries if x.strip()]
+    )
+    account.current_medications = [m.model_dump() for m in payload.current_medications if m.name.strip()]
+    account.family_history = filter_meaningful_items(
+        [scrub_text_pii(x).scrubbed_text for x in payload.family_history if x.strip()]
+    )
+    if payload.emergency_contact_note is not None:
+        account.emergency_contact_note = payload.emergency_contact_note[:255]
+
+    db.commit()
+    account = _refresh_account_snapshot(db, account)
+    return _account_to_profile_response(account)
+
+
+@router.get("/profile/{account_id}", response_model=ProfileResponse)
+def get_profile(account_id: str, db: Session = Depends(get_db)) -> ProfileResponse:
+    account = db.query(Account).filter(Account.id == account_id).first()
+    if not account:
+        raise HTTPException(status_code=404, detail="Профиль не найден")
+    return _account_to_profile_response(account)
+
+
+def _ingest_scrubbed_document(
+    db: Session,
+    account: Account,
+    title: str,
+    doc_type: str,
+    scrub_text: str,
+    redacted_count: int,
+    redacted_types: list[str],
+    detected_birth_year: int | None,
+    explicit_date: str | None = None,
+) -> MedicalDocument:
+    if account.birth_year is None and detected_birth_year is not None:
+        account.birth_year = detected_birth_year
+
+    doc_date = explicit_date or detect_document_date(scrub_text)
+    lab_name = detect_lab_name(scrub_text)
+    parsed_bios = parse_lab_biomarkers(scrub_text)
+
+    doc = MedicalDocument(
+        account_id=account.id,
+        title=title,
+        doc_type=doc_type,
+        lab_name=lab_name,
+        doc_date=doc_date,
+        scrubbed_text=scrub_text,
+        clinical_summary=(
+            f"Извлечено показателей: {len(parsed_bios)}"
+            if parsed_bios
+            else scrub_text[:240].replace("\n", " ").strip()
+        ),
+        pii_redacted_count=redacted_count,
+        pii_redacted_types=redacted_types,
+        user_verified=all(not b.needs_confirmation for b in parsed_bios) if parsed_bios else True,
+    )
+    db.add(doc)
+    db.flush()
+
+    for pb in parsed_bios:
+        obs = BiomarkerObservation(
+            account_id=account.id,
+            document_id=doc.id,
+            canonical_code=pb.canonical_code,
+            display_name=pb.display_name,
+            raw_name=pb.raw_name,
+            raw_value=pb.raw_value,
+            raw_unit=pb.raw_unit,
+            normalized_value=pb.normalized_value,
+            normalized_unit=pb.normalized_unit,
+            ref_low=pb.ref_low,
+            ref_high=pb.ref_high,
+            status_flag=pb.status_flag,
+            needs_confirmation=pb.needs_confirmation,
+            confirmed_by_user=not pb.needs_confirmation,
+            observed_date=doc_date,
+        )
+        db.add(obs)
+
+    db.commit()
+    _refresh_account_snapshot(db, account)
+    db.refresh(doc)
+    return doc
+
+
+@router.post("/documents/ingest-text", response_model=DocumentOut)
+def ingest_text_document(payload: TextDocumentIngestRequest, db: Session = Depends(get_db)) -> DocumentOut:
+    account = db.query(Account).filter(Account.id == payload.account_id).first()
+    if not account:
+        account = Account(id=payload.account_id)
+        db.add(account)
+        db.commit()
+
+    scrub = scrub_text_pii(payload.raw_text)
+    doc = _ingest_scrubbed_document(
+        db=db,
+        account=account,
+        title=scrub_text_pii(payload.title).scrubbed_text,
+        doc_type=payload.doc_type,
+        scrub_text=scrub.scrubbed_text,
+        redacted_count=scrub.redacted_count,
+        redacted_types=scrub.redacted_types,
+        detected_birth_year=scrub.detected_birth_year,
+        explicit_date=payload.doc_date,
+    )
+    return _doc_to_out(doc)
+
+
+@router.post("/documents/upload", response_model=DocumentOut)
+async def upload_document_file(
+    account_id: str = Form(...),
+    doc_type: str = Form("lab_report"),
+    doc_date: str | None = Form(None),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+) -> DocumentOut:
+    account = db.query(Account).filter(Account.id == account_id).first()
+    if not account:
+        account = Account(id=account_id)
+        db.add(account)
+        db.commit()
+
+    raw_bytes = await file.read()
+    if len(raw_bytes) > 15 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Файл превышает лимит 15 МБ")
+
+    filename = file.filename or "Бланк анализа"
+    safe_title = scrub_text_pii(filename).scrubbed_text
+
+    if filename.lower().endswith(".pdf") or (file.content_type and "pdf" in file.content_type.lower()):
+        try:
+            _clean_pdf_bytes, scrub = scrub_pdf_bytes_in_memory(raw_bytes)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Не удалось прочитать PDF-файл: {exc}") from exc
+    else:
+        try:
+            decoded_text = raw_bytes.decode("utf-8", errors="replace")
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Неподдерживаемый формат файла: {exc}") from exc
+        scrub = scrub_text_pii(decoded_text)
+
+    doc = _ingest_scrubbed_document(
+        db=db,
+        account=account,
+        title=safe_title,
+        doc_type=doc_type,
+        scrub_text=scrub.scrubbed_text,
+        redacted_count=scrub.redacted_count,
+        redacted_types=scrub.redacted_types,
+        detected_birth_year=scrub.detected_birth_year,
+        explicit_date=doc_date,
+    )
+    return _doc_to_out(doc)
+
+
+@router.get("/documents/{account_id}", response_model=list[DocumentOut])
+def list_documents(account_id: str, db: Session = Depends(get_db)) -> list[DocumentOut]:
+    docs = (
+        db.query(MedicalDocument)
+        .filter(MedicalDocument.account_id == account_id)
+        .order_by(MedicalDocument.doc_date.desc(), MedicalDocument.created_at.desc())
+        .all()
+    )
+    return [_doc_to_out(d) for d in docs]
+
+
+@router.post("/documents/{document_id}/confirm", response_model=DocumentOut)
+def confirm_document_biomarkers(
+    document_id: str,
+    payload: DocumentConfirmRequest,
+    db: Session = Depends(get_db),
+) -> DocumentOut:
+    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Документ не найден")
+
+    by_id = {b.id: b for b in doc.biomarkers}
+    for item in payload.items:
+        obs = by_id.get(item.biomarker_id)
+        if not obs:
+            continue
+        if item.corrected_value is not None:
+            mult = obs.normalized_value / obs.raw_value if obs.raw_value != 0 else 1.0
+            obs.raw_value = item.corrected_value
+            obs.normalized_value = round(item.corrected_value * mult, 3)
+            if obs.ref_low is not None and obs.normalized_value < obs.ref_low:
+                obs.status_flag = "low"
+            elif obs.ref_high is not None and obs.normalized_value > obs.ref_high:
+                obs.status_flag = "high"
+            else:
+                obs.status_flag = "normal"
+        obs.confirmed_by_user = item.confirmed
+        obs.needs_confirmation = not item.confirmed
+
+    doc.user_verified = all(not b.needs_confirmation for b in doc.biomarkers)
+    db.commit()
+    account = db.query(Account).filter(Account.id == doc.account_id).first()
+    if account:
+        _refresh_account_snapshot(db, account)
+    db.refresh(doc)
+    return _doc_to_out(doc)
+
+
+@router.get("/biomarkers/{account_id}/trends")
+def get_biomarker_trends(account_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    bios = (
+        db.query(BiomarkerObservation)
+        .filter(BiomarkerObservation.account_id == account_id)
+        .order_by(BiomarkerObservation.observed_date.asc())
+        .all()
+    )
+    series_map: dict[str, dict[str, Any]] = {}
+    for b in bios:
+        entry = series_map.setdefault(
+            b.canonical_code,
+            {
+                "code": b.canonical_code,
+                "name": b.display_name,
+                "unit": b.normalized_unit,
+                "ref_low": b.ref_low,
+                "ref_high": b.ref_high,
+                "points": [],
+            },
+        )
+        entry["points"].append(
+            {
+                "id": b.id,
+                "date": b.observed_date,
+                "value": b.normalized_value,
+                "raw_value": b.raw_value,
+                "raw_unit": b.raw_unit,
+                "status": b.status_flag,
+            }
+        )
+    return {"series": list(series_map.values())}
+
+
+@router.post("/doctor-share", response_model=DoctorShareOut)
+def create_doctor_share_link(payload: DoctorShareCreateRequest, db: Session = Depends(get_db)) -> DoctorShareOut:
+    account = db.query(Account).filter(Account.id == payload.account_id).first()
+    if not account:
+        raise HTTPException(status_code=404, detail="Профиль не найден")
+
+    token = secrets.token_urlsafe(24)
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=payload.ttl_minutes)
+    link = DoctorShareLink(
+        token=token,
+        account_id=account.id,
+        mode=payload.mode,
+        expires_at=expires_at,
+    )
+    db.add(link)
+    db.commit()
+    return DoctorShareOut(
+        token=token,
+        mode=payload.mode,
+        expires_at=expires_at,
+        share_path=f"/doctor/{token}",
+    )
+
+
+@router.get("/doctor-share/{token}")
+def read_doctor_view(token: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """
+    Возвращает одностраничную клиническую выжимку для очного врача / бригады скорой.
+    СТРОГОЕ ЮРИДИЧЕСКОЕ ТРЕБОВАНИЕ (Письмо Росздравнадзора № 02И-297/20):
+    здесь НИКОГДА не выводятся гипотезы или советы ИИ-консилиума — только объективные
+    факты из личного архива пациента (хроника, аллергии, лекарства, динамика анализов).
+    """
+    link = db.query(DoctorShareLink).filter(DoctorShareLink.token == token).first()
+    if not link or link.revoked:
+        raise HTTPException(status_code=404, detail="Ссылка недействительна или отозвана пациентом")
+
+    now = datetime.now(timezone.utc)
+    exp = link.expires_at if link.expires_at.tzinfo else link.expires_at.replace(tzinfo=timezone.utc)
+    if exp < now:
+        raise HTTPException(status_code=410, detail="Срок действия временной ссылки истёк")
+
+    account = db.query(Account).filter(Account.id == link.account_id).first()
+    if not account:
+        raise HTTPException(status_code=404, detail="Профиль не найден")
+
+    link.views_count += 1
+    db.commit()
+
+    snapshot = account.snapshot_json or {}
+    return {
+        "mode": link.mode,
+        "expires_at": exp.isoformat(),
+        "views_count": link.views_count,
+        "legal_notice": (
+            "Структурированная выписка из личного архива документов пациента (со слов и бланков пациента). "
+            "Не содержит автоматических диагностических заключений ИИ."
+        ),
+        "patient_facts": {
+            "sex": account.sex or "не указан",
+            "birth_year": account.birth_year,
+            "age_range": compute_age_range(account.birth_year),
+            "blood_type": account.blood_type,
+            "height_cm": account.height_cm,
+            "weight_kg": account.weight_kg,
+            "bmi": compute_bmi(account.height_cm, account.weight_kg),
+            "allergies": filter_meaningful_items(account.allergies),
+            "chronic_conditions": filter_meaningful_items(account.chronic_conditions),
+            "surgeries": filter_meaningful_items(account.surgeries),
+            "current_medications": account.current_medications or [],
+            "family_history": account.family_history or [],
+            "emergency_contact_note": account.emergency_contact_note,
+        },
+        "abnormal_biomarker_trends": snapshot.get("abnormal_biomarker_trends", []),
+        "all_latest_biomarkers": snapshot.get("all_latest_biomarkers", []),
+        "recent_clinical_notes": snapshot.get("recent_clinical_notes", []),
+    }
+
+
+@router.delete("/doctor-share/{token}")
+def revoke_doctor_share_link(token: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    link = db.query(DoctorShareLink).filter(DoctorShareLink.token == token).first()
+    if not link:
+        raise HTTPException(status_code=404, detail="Ссылка не найдена")
+    link.revoked = True
+    db.commit()
+    return {"revoked": True, "token": token}
+
+
+@router.post("/consilium/interview", response_model=InterviewResponse)
+async def consilium_interview(payload: InterviewRequest, db: Session = Depends(get_db)) -> InterviewResponse:
+    account = db.query(Account).filter(Account.id == payload.account_id).first()
+    snapshot = account.snapshot_json if account and account.snapshot_json else {}
+    res = await generate_interview_questions(payload.complaints, snapshot)
+    return InterviewResponse(**res)
+
+
+@router.post("/consilium/run")
+async def consilium_execute(payload: ConsiliumRunRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+    account = db.query(Account).filter(Account.id == payload.account_id).first()
+    if not account:
+        account = Account(id=payload.account_id)
+        db.add(account)
+        db.commit()
+        account = _refresh_account_snapshot(db, account)
+
+    snapshot = account.snapshot_json or {}
+    try:
+        result = await run_blind_consilium(
+            complaints=payload.complaints,
+            clarifications=payload.clarifications,
+            snapshot=snapshot,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    session_row = ConsiliumSession(
+        account_id=account.id,
+        request_uuid=result["request_uuid"],
+        complaints=scrub_text_pii(payload.complaints).scrubbed_text,
+        clarifications={
+            k: scrub_text_pii(v).scrubbed_text for k, v in payload.clarifications.items()
+        },
+        red_flag_triggered=result["red_flag_triggered"],
+        red_flag_payload=result["red_flag_payload"],
+        anonymized_case_json=result["anonymized_case"],
+        expert_opinions_json=result["expert_opinions"],
+        synthesis_json=result["synthesis"],
+        models_used=result["models_used"],
+        post_filter_modified=result["post_filter_modified"],
+    )
+    db.add(session_row)
+    db.commit()
+    db.refresh(session_row)
+
+    return {
+        "session_id": session_row.id,
+        "request_uuid": session_row.request_uuid,
+        "red_flag_triggered": session_row.red_flag_triggered,
+        "red_flag": session_row.red_flag_payload,
+        "expert_opinions": session_row.expert_opinions_json,
+        "synthesis": session_row.synthesis_json,
+        "models_used": session_row.models_used,
+    }
+
+
+@router.post("/consilium/{session_id}/feedback")
+def submit_consilium_feedback(
+    session_id: str,
+    payload: FeedbackRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    row = db.query(ConsiliumSession).filter(ConsiliumSession.id == session_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Сессия консилиума не найдена")
+    row.user_rating = payload.rating
+    row.user_feedback_note = scrub_text_pii(payload.note).scrubbed_text if payload.note else None
+    db.commit()
+    return {"saved": True, "session_id": session_id}
+
+
+@router.get("/account/{account_id}/export")
+def export_account_data(account_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    account = db.query(Account).filter(Account.id == account_id).first()
+    if not account:
+        raise HTTPException(status_code=404, detail="Аккаунт не найден")
+    docs = db.query(MedicalDocument).filter(MedicalDocument.account_id == account_id).all()
+    sessions = db.query(ConsiliumSession).filter(ConsiliumSession.account_id == account_id).all()
+    return {
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "profile": _account_to_profile_response(account).model_dump(),
+        "documents": [_doc_to_out(d).model_dump() for d in docs],
+        "consilium_history": [
+            {
+                "id": s.id,
+                "created_at": s.created_at.isoformat(),
+                "complaints": s.complaints,
+                "red_flag_triggered": s.red_flag_triggered,
+                "synthesis": s.synthesis_json,
+                "models_used": s.models_used,
+            }
+            for s in sessions
+        ],
+    }
+
+
+@router.delete("/account/{account_id}")
+def delete_account_permanently(account_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    account = db.query(Account).filter(Account.id == account_id).first()
+    if not account:
+        raise HTTPException(status_code=404, detail="Аккаунт не найден")
+    db.delete(account)
+    db.commit()
+    return {"deleted": True, "account_id": account_id}

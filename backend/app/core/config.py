@@ -1,0 +1,118 @@
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+RUNTIME_CONFIG_PATH = Path(__file__).resolve().parents[2] / "data" / "runtime_llm_config.json"
+DOCKER_SECRET_KEY_PATH = Path("/run/secrets/openrouter_api_key")
+
+
+class Settings(BaseSettings):
+    app_name: str = "МойАнамнез"
+    app_env: str = "development"
+    secret_key: str = "change-me-in-production-32-chars-min"
+
+    # SQLite fallback for local dev/tests if Postgres is not running
+    database_url: str = "sqlite:///./medvault_local.db"
+    redis_url: str = "redis://localhost:6379/0"
+
+    # OpenRouter vendor-agnostic gateway
+    openrouter_api_key: str = ""
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    openrouter_enforce_zdr: bool = True
+
+    # Replaceable model roster (4 independent vendor families: OpenAI + Google + DeepSeek -> Anthropic Opus Chair)
+    model_interviewer: str = "anthropic/claude-sonnet-5.5"
+    model_doc_parser: str = "anthropic/claude-haiku-5.5"
+    model_expert_1: str = "openai/gpt-6.2-sol"
+    model_expert_2: str = "google/gemini-4-neon"
+    model_expert_3: str = "deepseek/deepseek-v4-pro"
+    model_expert_fallback: str = "anthropic/claude-sonnet-5.5"
+    model_synthesizer: str = "anthropic/claude-opus-5.5"
+    consilium_timeout_seconds: float = 35.0
+
+    cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
+
+    model_config = SettingsConfigDict(
+        env_file=("../.env", ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+
+settings = Settings()
+
+
+def mask_api_key(key: str) -> str | None:
+    cleaned = key.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) <= 10:
+        return "***"
+    return f"{cleaned[:9]}...{cleaned[-4:]}"
+
+
+def load_runtime_llm_config() -> None:
+    """
+    Приоритет загрузки ключа OpenRouter:
+    1) Docker Secret (/run/secrets/openrouter_api_key)
+    2) Переменная окружения OPENROUTER_API_KEY
+    3) Постоянный Docker Volume (/app/data/runtime_llm_config.json — заполняется через окошко в UI)
+    """
+    if not settings.openrouter_api_key.strip() and DOCKER_SECRET_KEY_PATH.exists():
+        try:
+            secret_val = DOCKER_SECRET_KEY_PATH.read_text(encoding="utf-8").strip()
+            if secret_val:
+                settings.openrouter_api_key = secret_val
+        except Exception:
+            pass
+
+    if not RUNTIME_CONFIG_PATH.exists():
+        return
+    try:
+        data = json.loads(RUNTIME_CONFIG_PATH.read_text(encoding="utf-8"))
+        if not settings.openrouter_api_key.strip() and data.get("openrouter_api_key"):
+            settings.openrouter_api_key = str(data["openrouter_api_key"]).strip()
+        for field_name in (
+            "openrouter_base_url",
+            "model_interviewer",
+            "model_expert_1",
+            "model_expert_2",
+            "model_expert_3",
+            "model_expert_fallback",
+            "model_synthesizer",
+        ):
+            if data.get(field_name):
+                setattr(settings, field_name, str(data[field_name]).strip())
+    except Exception:
+        pass
+
+
+def save_runtime_llm_config(updates: dict[str, str]) -> None:
+    """Сохраняет ключ и модели в память (мгновенно) и в защищённый Docker Volume (/app/data/runtime_llm_config.json)."""
+    existing: dict[str, str] = {}
+    if RUNTIME_CONFIG_PATH.exists():
+        try:
+            existing = json.loads(RUNTIME_CONFIG_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            existing = {}
+
+    for k, v in updates.items():
+        if hasattr(settings, k):
+            setattr(settings, k, v)
+            existing[k] = v
+
+    RUNTIME_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    RUNTIME_CONFIG_PATH.write_text(
+        json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    try:
+        os.chmod(RUNTIME_CONFIG_PATH, 0o600)
+    except OSError:
+        pass
+
+
+load_runtime_llm_config()
+

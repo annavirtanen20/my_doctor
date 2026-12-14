@@ -1,0 +1,129 @@
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+class MedicationItem(BaseModel):
+    name: str = Field(..., description="Название препарата / МНН")
+    dosage: str = Field(default="", description="Текущая дозировка со слов пациента")
+    schedule: str = Field(default="", description="Режим приёма")
+
+
+class ProfileUpsertRequest(BaseModel):
+    account_id: str | None = None
+    birth_year: int | None = Field(default=None, ge=1910, le=2026)
+    sex: Literal["female", "male", "other"] | None = None
+    blood_type: str | None = None
+    height_cm: float | None = Field(default=None, ge=30, le=260)
+    weight_kg: float | None = Field(default=None, ge=2, le=400)
+    chronic_conditions: list[str] = Field(default_factory=list)
+    allergies: list[str] = Field(default_factory=list)
+    surgeries: list[str] = Field(default_factory=list)
+    current_medications: list[MedicationItem] = Field(default_factory=list)
+    family_history: list[str] = Field(default_factory=list)
+    emergency_contact_note: str | None = None
+
+
+class ProfileResponse(BaseModel):
+    account_id: str
+    birth_year: int | None
+    age_range: str
+    sex: str | None
+    blood_type: str | None
+    height_cm: float | None
+    weight_kg: float | None
+    bmi: float | None
+    chronic_conditions: list[str]
+    allergies: list[str]
+    surgeries: list[str]
+    current_medications: list[dict[str, Any]]
+    family_history: list[str]
+    emergency_contact_note: str | None
+    snapshot_json: dict[str, Any]
+
+
+class BiomarkerOut(BaseModel):
+    id: str
+    canonical_code: str
+    display_name: str
+    raw_name: str
+    raw_value: float
+    raw_unit: str
+    normalized_value: float
+    normalized_unit: str
+    ref_low: float | None
+    ref_high: float | None
+    status_flag: str
+    needs_confirmation: bool
+    confirmed_by_user: bool
+    observed_date: str
+
+
+class DocumentOut(BaseModel):
+    id: str
+    title: str
+    doc_type: str
+    lab_name: str | None
+    doc_date: str
+    scrubbed_text_preview: str
+    clinical_summary: str | None
+    pii_redacted_count: int
+    pii_redacted_types: list[str]
+    user_verified: bool
+    biomarkers: list[BiomarkerOut]
+
+
+class TextDocumentIngestRequest(BaseModel):
+    account_id: str
+    title: str = "Бланк анализа / Выписка"
+    doc_type: Literal["lab_report", "discharge", "imaging_text"] = "lab_report"
+    doc_date: str | None = None
+    raw_text: str
+
+
+class BiomarkerConfirmItem(BaseModel):
+    biomarker_id: str
+    corrected_value: float | None = None
+    confirmed: bool = True
+
+
+class DocumentConfirmRequest(BaseModel):
+    items: list[BiomarkerConfirmItem]
+
+
+class DoctorShareCreateRequest(BaseModel):
+    account_id: str
+    mode: Literal["doctor_view", "emergency_ice"] = "doctor_view"
+    ttl_minutes: int = Field(default=60, ge=15, le=10080)
+
+
+class DoctorShareOut(BaseModel):
+    token: str
+    mode: str
+    expires_at: datetime
+    share_path: str
+
+
+class InterviewRequest(BaseModel):
+    account_id: str
+    complaints: str = Field(..., min_length=3)
+
+
+class InterviewResponse(BaseModel):
+    red_flag_triggered: bool
+    red_flag: dict[str, Any] | None = None
+    questions: list[str] = Field(default_factory=list)
+
+
+class ConsiliumRunRequest(BaseModel):
+    account_id: str
+    complaints: str = Field(..., min_length=3)
+    clarifications: dict[str, str] = Field(default_factory=dict)
+
+
+class FeedbackRequest(BaseModel):
+    rating: int = Field(..., ge=1, le=5)
+    note: str | None = None

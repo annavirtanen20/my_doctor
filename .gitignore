@@ -1,0 +1,23 @@
+.env
+runtime_llm_config.json
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+*.db
+*.sqlite3
+node_modules/
+.next/
+out/
+dist/
+.DS_Store
+uploads_tmp/
+
+# backups, IDE, data
+*.bak*
+.idea/
+backend_data/
+MASTER_PLAN.md
+prompt_master_plan.md
