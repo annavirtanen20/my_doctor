@@ -467,13 +467,13 @@ export function ConsiliumView({
             {LOADING_STEPS.map((step, i) => (
               <li key={step} className="flex items-center gap-3 text-base">
                 {i < activeStep ? (
-                  <span className="w-6 h-6 rounded-full bg-teal-700 text-white text-sm flex items-center justify-center" aria-hidden="true">
+                  <span className="w-6 h-6 shrink-0 rounded-full bg-teal-700 text-white text-sm flex items-center justify-center" aria-hidden="true">
                     ✓
                   </span>
                 ) : i === activeStep ? (
-                  <span className="w-6 h-6 rounded-full border-[3px] border-teal-700 border-t-transparent animate-spin" aria-hidden="true" />
+                  <span className="w-6 h-6 shrink-0 rounded-full border-[3px] border-teal-700 border-t-transparent animate-spin" aria-hidden="true" />
                 ) : (
-                  <span className="w-6 h-6 rounded-full border-2 border-slate-300" aria-hidden="true" />
+                  <span className="w-6 h-6 shrink-0 rounded-full border-2 border-slate-300" aria-hidden="true" />
                 )}
                 <span className={i <= activeStep ? "text-slate-900 font-medium" : "text-slate-500"}>{step}</span>
               </li>
@@ -508,7 +508,7 @@ export function ConsiliumView({
       <section className={`rounded-3xl border-2 p-5 sm:p-7 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 ${urgency.box}`}>
         <div className="flex flex-col gap-2">
           <span className={`inline-flex items-center gap-2 text-sm font-bold uppercase tracking-wide ${urgency.textColor}`}>
-            <span aria-hidden="true" className={`w-3 h-3 rounded-full ${urgency.dot}`} />
+            <span aria-hidden="true" className={`w-3 h-3 shrink-0 rounded-full ${urgency.dot}`} />
             {urgency.tag}
           </span>
           <h1
