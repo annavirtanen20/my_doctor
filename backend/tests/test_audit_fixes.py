@@ -110,3 +110,56 @@ def test_red_flags_cover_cases_missed_in_audit():
         "трудно дышать нет, просто слабость",
     ):
         assert check_red_flags(text) is None, text
+
+
+def test_pii_in_free_text_complaint_is_removed():
+    from app.services.pii_scrubber import scrub_text_pii
+
+    cases = {
+        "Меня зовут Мария Соколова, тел 912 345 67 89. Болит голова": ("Соколова", "912"),
+        "Пациентка Иванова Мария, 34 года": ("Иванова",),
+        "Анна Виртанен, болит живот": ("Виртанен",),
+        "Анне Ивановне плохо": ("Ивановне",),
+        "живу на ул. Ленина 5 кв 3": ("Ленина",),
+        "родилась 5 марта 1990": ("марта",),
+        "СНИЛС 12345678901": ("12345678901",),
+        "Полис 1234 5678 9012 3456": ("9012",),
+    }
+    for text, leaks in cases.items():
+        out = scrub_text_pii(text).scrubbed_text
+        for leak in leaks:
+            assert leak not in out, (text, out)
+
+
+def test_medical_text_is_not_mangled_by_pii_filter():
+    from app.services.pii_scrubber import scrub_text_pii
+
+    for text in (
+        "Ферритин 12,4 мкг/л 10-120",
+        "Лейкоциты 9,12 *10^9/л",
+        "давление 120/80, пульс 90",
+        "Синдром Иценко-Кушинга",
+        "Анализ мочи по Нечипоренко",
+        "КР Минздрава РФ",
+        "гулял на улице холодно",
+    ):
+        assert scrub_text_pii(text).scrubbed_text == text
+
+
+def test_complaint_with_name_is_stored_and_sent_without_it():
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    with TestClient(app) as c:
+        token = c.post("/api/v1/auth/anonymous", json={}).json()["token"]
+        h = {"Authorization": f"Bearer {token}"}
+        r = c.post(
+            "/api/v1/consilium/run",
+            headers=h,
+            json={"complaints": "Меня зовут Мария Соколова, тел 912 345 67 89. Третий день болит голова", "clarifications": {}},
+        )
+        assert r.status_code == 200
+        exported = c.get(f"/api/v1/account/{c.get('/api/v1/auth/me', headers=h).json()['account_id']}/export", headers=h).json()
+        complaints = exported["consilium_history"][0]["complaints"]
+        assert "Соколова" not in complaints and "912" not in complaints
