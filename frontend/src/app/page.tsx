@@ -31,7 +31,6 @@ import {
   FileMedicalIcon,
   PlusIcon,
   HeartPulseIcon,
-  LogoMark,
   PhoneIcon,
   ShieldCheckIcon,
   StethoscopeIcon,
@@ -493,7 +492,8 @@ export default function HomePage() {
             className="flex items-center gap-2.5 min-h-[44px]"
             aria-label="web-doctor, на главную"
           >
-            <LogoMark className="w-10 h-10 shrink-0" />
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/web-doctor-mark.png" alt="" aria-hidden="true" width={40} height={40} className="w-10 h-10 shrink-0" />
             <span className="text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap">web-doctor</span>
           </button>
 
