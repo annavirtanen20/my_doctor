@@ -493,7 +493,7 @@ export default function HomePage() {
             aria-label="web-doctor, на главную"
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/web-doctor-mark.png" alt="" aria-hidden="true" width={40} height={40} className="w-10 h-10 shrink-0" />
+            <img src="/web-doctor-mark.svg" alt="" aria-hidden="true" width={40} height={40} className="w-10 h-10 shrink-0" />
             <span className="text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap">web-doctor</span>
           </button>
 
