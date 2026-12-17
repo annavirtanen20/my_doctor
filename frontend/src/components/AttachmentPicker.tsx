@@ -125,7 +125,8 @@ export function useComplaintAttachments() {
   const processOne = useCallback(async (id: string, blob: Blob, filename: string) => {
     try {
       const data = await uploadForPrep(blob, filename);
-      patch(id, { status: "ready", data });
+      // Фото документа сервер возвращает текстом (без картинки): показываем его как файл
+      patch(id, data.kind === "document" ? { status: "ready", data, shape: "chip", label: data.name } : { status: "ready", data });
     } catch (err) {
       patch(id, null);
       setError(apiErrorMessage(err, "Не получилось добавить файл. Попробуйте ещё раз."));
