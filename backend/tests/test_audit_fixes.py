@@ -83,3 +83,30 @@ def test_ocr_confusions_on_photo_of_lab_form():
     codes = _codes(ocr)
     assert codes["TSH"] == (2.31, "мкМЕ/мл", 0.4, 4.0)
     assert codes["VIT_D"] == (28.5, "нг/мл", 30.0, 100.0)
+
+
+def test_red_flags_cover_cases_missed_in_audit():
+    from app.services.red_flags import check_red_flags
+
+    must_flag = {
+        "не могу дышать": "ANAPHYLAXIS_DYSPNEA",
+        "трудно дышать, не хватает воздуха": "ANAPHYLAXIS_DYSPNEA",
+        "у ребенка температура 40 и сыпь не бледнеет": "MENINGITIS_SIGNS",
+        "сыпь на ногах, не исчезает при нажатии стаканом": "MENINGITIS_SIGNS",
+        "сильнейшая головная боль внезапно, как удар": "THUNDERCLAP_HEADACHE",
+        "кровь в стуле черный стул": "GI_OR_SEVERE_BLEEDING",
+        "стул черный уже второй день": "GI_OR_SEVERE_BLEEDING",
+    }
+    for text, code in must_flag.items():
+        res = check_red_flags(text)
+        assert res is not None and res["code"] == code, text
+
+    for text in (
+        "насморк, трудно дышать носом",
+        "одышки нет",
+        "сыпь бледнеет при нажатии",
+        "сыпь не сходит уже месяц",
+        "головная боль сильная к вечеру",
+        "трудно дышать нет, просто слабость",
+    ):
+        assert check_red_flags(text) is None, text
