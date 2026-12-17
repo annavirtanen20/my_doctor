@@ -96,6 +96,9 @@ def test_red_flags_cover_cases_missed_in_audit():
         "сильнейшая головная боль внезапно, как удар": "THUNDERCLAP_HEADACHE",
         "кровь в стуле черный стул": "GI_OR_SEVERE_BLEEDING",
         "стул черный уже второй день": "GI_OR_SEVERE_BLEEDING",
+        "чёрный стул и слабость": "GI_OR_SEVERE_BLEEDING",
+        "дёгтеобразный стул": "GI_OR_SEVERE_BLEEDING",
+        "Чёрный кал с утра": "GI_OR_SEVERE_BLEEDING",
     }
     for text, code in must_flag.items():
         res = check_red_flags(text)
