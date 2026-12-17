@@ -490,11 +490,11 @@ export default function HomePage() {
             type="button"
             onClick={() => goToTab("help")}
             className="flex items-center gap-2.5 min-h-[44px]"
-            aria-label="web-doctor, на главную"
+            aria-label={`${APP_NAME}, на главную`}
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src="/web-doctor-mark.svg" alt="" aria-hidden="true" width={40} height={40} className="w-10 h-10 shrink-0" />
-            <span className="text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap">web-doctor</span>
+            <span className="text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap">{APP_NAME}</span>
           </button>
 
           <nav aria-label="Разделы" className="hidden md:flex items-center gap-1">

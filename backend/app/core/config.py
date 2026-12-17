@@ -10,7 +10,7 @@ DOCKER_SECRET_KEY_PATH = Path("/run/secrets/openrouter_api_key")
 
 
 class Settings(BaseSettings):
-    app_name: str = "Что со мной?"
+    app_name: str = "web-doctor"
     app_env: str = "development"
     secret_key: str = "change-me-in-production-32-chars-min"
 
