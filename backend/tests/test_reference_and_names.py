@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 
-os.environ["DATABASE_URL"] = "sqlite:///./test_medvault.db"
 os.environ["OPENROUTER_API_KEY"] = ""
 
 from fastapi.testclient import TestClient

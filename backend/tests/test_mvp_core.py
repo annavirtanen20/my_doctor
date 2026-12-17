@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 
 # Изолируем автотесты от боевой БД и реальных трат OpenRouter из .env
-os.environ["DATABASE_URL"] = "sqlite:///./test_medvault.db"
 os.environ["OPENROUTER_API_KEY"] = ""
 
 import pymupdf as fitz
