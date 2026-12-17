@@ -16,6 +16,12 @@ import { BiomarkerCard } from "@/components/BiomarkerCard";
 import { ConsiliumView } from "@/components/ConsiliumView";
 import { EmergencyScreen, RedFlagInfo } from "@/components/EmergencyScreen";
 import { LoginSheet } from "@/components/LoginSheet";
+import {
+  DOCUMENT_DESKTOP_ACCEPT,
+  DOCUMENT_NOTE,
+  DOCUMENT_OPTIONS,
+  useFilePicker,
+} from "@/components/AttachmentPicker";
 import { AccountCard } from "@/components/AccountCard";
 import { Me, authPost, clearSession, ensureSession } from "@/lib/auth";
 import {
@@ -23,6 +29,7 @@ import {
   CheckCircleIcon,
   CopyIcon,
   FileMedicalIcon,
+  PlusIcon,
   HeartPulseIcon,
   PhoneIcon,
   ShieldCheckIcon,
@@ -262,18 +269,41 @@ export default function HomePage() {
     }
   }
 
-  function handleFileInput(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (file) void processFile(file);
-    e.target.value = "";
+  // Несколько файлов загружаем по очереди: каждый бланк распознаётся отдельно
+  async function processFiles(list: FileList | File[] | null) {
+    const files = Array.from(list || []);
+    for (const file of files) await processFile(file);
   }
+
+  // Тот же выбор файлов, что у «+» под жалобой: на телефоне меню с камерой, на компьютере диалог
+  const docPicker = useFilePicker({
+    options: DOCUMENT_OPTIONS,
+    desktopAccept: DOCUMENT_DESKTOP_ACCEPT,
+    onFiles: (files) => void processFiles(files),
+    note: DOCUMENT_NOTE,
+    title: "Как добавить документ",
+  });
 
   function handleDrop(e: React.DragEvent) {
     e.preventDefault();
     setDragActive(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) void processFile(file);
+    void processFiles(e.dataTransfer.files);
   }
+
+  // Скриншот из буфера обмена (Ctrl+V) на вкладке «Анализы», как в поле жалобы
+  useEffect(() => {
+    if (activeTab !== "records") return;
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "TEXTAREA" || target.tagName === "INPUT")) return;
+      const files = Array.from(e.clipboardData?.files || []);
+      if (!files.length) return;
+      e.preventDefault();
+      void processFiles(files);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  });
 
   async function handleIngestText(textToLoad: string, titleLabel: string) {
     if (!textToLoad.trim() || !accountId) return;
@@ -581,17 +611,17 @@ export default function HomePage() {
               </div>
 
               <div className="mt-5 flex flex-wrap items-center gap-3">
-                <label className="cursor-pointer inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-teal-700 text-white text-sm font-semibold hover:bg-teal-800 shadow-sm transition">
-                  <UploadCloudIcon className="w-4 h-4" />
-                  <span>{uploading ? "Распознаём…" : "Загрузить PDF или фото"}</span>
-                  <input
-                    type="file"
-                    accept=".pdf,.txt,application/pdf,text/plain,image/*"
-                    onChange={handleFileInput}
-                    disabled={uploading}
-                    className="hidden"
-                  />
-                </label>
+                <button
+                  type="button"
+                  onClick={docPicker.open}
+                  disabled={uploading}
+                  aria-haspopup={docPicker.isTouch ? "dialog" : undefined}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-teal-700 text-white text-sm font-semibold hover:bg-teal-800 shadow-sm transition disabled:opacity-60"
+                >
+                  <PlusIcon className="w-4 h-4" />
+                  <span>{uploading ? "Распознаём…" : "Добавить документ"}</span>
+                </button>
+                {docPicker.element}
 
                 <button
                   type="button"
@@ -615,6 +645,11 @@ export default function HomePage() {
                   {showPasteBox ? "Скрыть ввод текста" : "Вставить текст вручную"}
                 </button>
               </div>
+              <p className="mt-2.5 text-sm text-slate-500">
+                {docPicker.isTouch
+                  ? "Сфотографируйте документ, выберите фото из галереи или PDF"
+                  : "Фото или PDF: перетащите сюда или вставьте скриншот"}
+              </p>
 
               {showPasteBox && (
                 <div className="mt-4 pt-4 border-t border-slate-100">

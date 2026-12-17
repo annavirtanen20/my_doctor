@@ -13,7 +13,8 @@ import {
 /*
  * Вложения к жалобе: кнопка «+» внизу поля симптомов.
  *
- * Телефон: «+» открывает меню из трёх пунктов (фото и видео, сделать фото, выбрать файл).
+ * Телефон: «+» открывает меню из трёх пунктов (сделать фото, фото и видео, выбрать файл).
+ * Такое же меню у блока «Добавьте анализы и обследования» (useFilePicker).
  * Компьютер: «+» сразу открывает выбор файла; ещё можно перетащить файл в поле или
  * вставить скриншот через Ctrl+V.
  *
@@ -224,15 +225,37 @@ function useIsTouch() {
 const PRIVACY_NOTE =
   "Не снимайте лицо и документы с ФИО. Геометки и данные камеры удаляем, видео не отправляем, файлы не храним.";
 
-/** Строка внизу поля жалобы: «+», превью вложений и подсказка. */
-export function AttachmentBar({ att, disabled }: { att: Attachments; disabled?: boolean }) {
+type IconComponent = (props: { className?: string }) => React.ReactElement;
+
+export interface PickerOption {
+  key: string;
+  Icon: IconComponent;
+  label: string;
+  hint: string;
+  accept: string;
+  capture?: "environment" | "user";
+}
+
+/*
+ * Общий выбор файлов для «+» под жалобой и для блока «Добавьте анализы и обследования».
+ * Телефон: нижнее меню (галерея, камера, файл). Компьютер: сразу системный выбор файла.
+ */
+export function useFilePicker({
+  options,
+  desktopAccept,
+  onFiles,
+  note,
+  title,
+}: {
+  options: PickerOption[];
+  desktopAccept: string;
+  onFiles: (files: FileList | null) => void;
+  note: string;
+  title: string;
+}) {
   const isTouch = useIsTouch();
   const [menuOpen, setMenuOpen] = useState(false);
-  const libraryRef = useRef<HTMLInputElement>(null);
-  const cameraRef = useRef<HTMLInputElement>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const anyRef = useRef<HTMLInputElement>(null);
-  const full = att.items.length >= MAX_ATTACHMENTS;
+  const inputs = useRef<Record<string, HTMLInputElement | null>>({});
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -241,15 +264,116 @@ export function AttachmentBar({ att, disabled }: { att: Attachments; disabled?: 
     return () => window.removeEventListener("keydown", onKey);
   }, [menuOpen]);
 
-  function pick(ref: React.RefObject<HTMLInputElement | null>) {
-    setMenuOpen(false);
-    ref.current?.click();
-  }
-
   function onInput(e: React.ChangeEvent<HTMLInputElement>) {
-    void att.addFiles(e.target.files);
+    onFiles(e.target.files);
     e.target.value = "";
   }
+
+  function pick(key: string) {
+    setMenuOpen(false);
+    inputs.current[key]?.click();
+  }
+
+  const open = () => (isTouch ? setMenuOpen(true) : inputs.current.__desktop?.click());
+
+  const element = (
+    <>
+      {options.map((o) => (
+        <input
+          key={o.key}
+          ref={(el) => {
+            inputs.current[o.key] = el;
+          }}
+          type="file"
+          accept={o.accept}
+          capture={o.capture}
+          multiple={!o.capture}
+          hidden
+          onChange={onInput}
+        />
+      ))}
+      <input
+        ref={(el) => {
+          inputs.current.__desktop = el;
+        }}
+        type="file"
+        accept={desktopAccept}
+        multiple
+        hidden
+        onChange={onInput}
+      />
+
+      {menuOpen && (
+        <div className="fixed inset-0 z-50 flex items-end" role="dialog" aria-modal="true" aria-label={title}>
+          <button
+            type="button"
+            aria-label="Закрыть"
+            className="absolute inset-0 bg-slate-900/40"
+            onClick={() => setMenuOpen(false)}
+          />
+          <div className="relative w-full bg-white rounded-t-3xl p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-xl">
+            <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-slate-300" aria-hidden="true" />
+            <div className="flex flex-col gap-1">
+              {options.map(({ key, Icon, label, hint }) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => pick(key)}
+                  className="min-h-[60px] w-full flex items-center gap-4 px-3 rounded-2xl text-left hover:bg-slate-50 active:bg-slate-100"
+                >
+                  <span className="w-11 h-11 rounded-full bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+                    <Icon className="w-6 h-6" />
+                  </span>
+                  <span>
+                    <span className="block text-lg font-semibold text-slate-900">{label}</span>
+                    <span className="block text-sm text-slate-500">{hint}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+            <p className="mt-3 px-3 text-sm text-slate-500">{note}</p>
+            <button
+              type="button"
+              onClick={() => setMenuOpen(false)}
+              className="mt-3 w-full min-h-[52px] rounded-2xl bg-slate-100 text-lg font-semibold text-slate-800"
+            >
+              Отмена
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
+  return { open, isTouch, element };
+}
+
+const COMPLAINT_OPTIONS: PickerOption[] = [
+  { key: "camera", Icon: CameraIcon, label: "Сделать фото", hint: "Сыпь, отёк, рана, лекарство", accept: "image/*", capture: "environment" },
+  { key: "library", Icon: ImageIcon, label: "Фото и видео", hint: "Из галереи телефона", accept: "image/*,video/*" },
+  { key: "file", Icon: PaperclipIcon, label: "Выбрать файл", hint: "PDF или текст: выписка, заключение", accept: ".pdf,.txt,application/pdf,text/plain" },
+];
+
+/** Пункты меню для блока анализов: те же, что у «+», но без видео и с подсказками про бланки. */
+export const DOCUMENT_OPTIONS: PickerOption[] = [
+  { key: "camera", Icon: CameraIcon, label: "Сфотографировать документ", hint: "Бланк анализа, заключение УЗИ, выписка", accept: "image/*", capture: "environment" },
+  { key: "library", Icon: ImageIcon, label: "Фото из галереи", hint: "Снимок или скриншот документа", accept: "image/*" },
+  { key: "file", Icon: PaperclipIcon, label: "Выбрать файл", hint: "PDF из лаборатории или текст", accept: ".pdf,.txt,application/pdf,text/plain" },
+];
+export const DOCUMENT_DESKTOP_ACCEPT = ".pdf,.txt,application/pdf,text/plain,image/*";
+export const DOCUMENT_NOTE = "ФИО, телефон и адрес удаляем до сохранения. Само фото не храним, только распознанный текст.";
+
+/** Строка внизу поля жалобы: «+», превью вложений и подсказка. */
+export function AttachmentBar({ att, disabled }: { att: Attachments; disabled?: boolean }) {
+  const picker = useFilePicker({
+    options: COMPLAINT_OPTIONS,
+    desktopAccept: "image/*,video/*,.pdf,.txt,application/pdf,text/plain",
+    onFiles: (files) => void att.addFiles(files),
+    note: PRIVACY_NOTE,
+    title: "Что приложить",
+  });
+  const isTouch = picker.isTouch;
+  const full = att.items.length >= MAX_ATTACHMENTS;
 
   return (
     <>
@@ -257,7 +381,7 @@ export function AttachmentBar({ att, disabled }: { att: Attachments; disabled?: 
         <button
           type="button"
           disabled={disabled || full}
-          onClick={() => (isTouch ? setMenuOpen(true) : anyRef.current?.click())}
+          onClick={picker.open}
           aria-label="Приложить фото, видео или файл"
           aria-haspopup={isTouch ? "dialog" : undefined}
           title={full ? `Не больше ${MAX_ATTACHMENTS} файлов` : "Приложить фото, видео или файл"}
@@ -333,61 +457,7 @@ export function AttachmentBar({ att, disabled }: { att: Attachments; disabled?: 
 
       {att.items.length > 0 && <p className="px-3 pb-2 text-xs text-slate-500">{PRIVACY_NOTE}</p>}
 
-      <input ref={libraryRef} type="file" accept="image/*,video/*" multiple hidden onChange={onInput} />
-      <input ref={cameraRef} type="file" accept="image/*" capture="environment" hidden onChange={onInput} />
-      <input ref={fileRef} type="file" accept=".pdf,.txt,application/pdf,text/plain" multiple hidden onChange={onInput} />
-      <input
-        ref={anyRef}
-        type="file"
-        accept="image/*,video/*,.pdf,.txt,application/pdf,text/plain"
-        multiple
-        hidden
-        onChange={onInput}
-      />
-
-      {menuOpen && (
-        <div className="fixed inset-0 z-50 flex items-end" role="dialog" aria-modal="true" aria-label="Что приложить">
-          <button
-            type="button"
-            aria-label="Закрыть"
-            className="absolute inset-0 bg-slate-900/40"
-            onClick={() => setMenuOpen(false)}
-          />
-          <div className="relative w-full bg-white rounded-t-3xl p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-xl">
-            <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-slate-300" aria-hidden="true" />
-            <div className="flex flex-col gap-1">
-              {[
-                { ref: libraryRef, Icon: ImageIcon, label: "Фото и видео", hint: "Из галереи телефона" },
-                { ref: cameraRef, Icon: CameraIcon, label: "Сделать фото", hint: "Сыпь, отёк, рана, лекарство" },
-                { ref: fileRef, Icon: PaperclipIcon, label: "Выбрать файл", hint: "PDF или текст: выписка, заключение" },
-              ].map(({ ref, Icon, label, hint }) => (
-                <button
-                  key={label}
-                  type="button"
-                  onClick={() => pick(ref)}
-                  className="min-h-[60px] w-full flex items-center gap-4 px-3 rounded-2xl text-left hover:bg-slate-50 active:bg-slate-100"
-                >
-                  <span className="w-11 h-11 rounded-full bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
-                    <Icon className="w-6 h-6" />
-                  </span>
-                  <span>
-                    <span className="block text-lg font-semibold text-slate-900">{label}</span>
-                    <span className="block text-sm text-slate-500">{hint}</span>
-                  </span>
-                </button>
-              ))}
-            </div>
-            <p className="mt-3 px-3 text-sm text-slate-500">{PRIVACY_NOTE}</p>
-            <button
-              type="button"
-              onClick={() => setMenuOpen(false)}
-              className="mt-3 w-full min-h-[52px] rounded-2xl bg-slate-100 text-lg font-semibold text-slate-800"
-            >
-              Отмена
-            </button>
-          </div>
-        </div>
-      )}
+      {picker.element}
     </>
   );
 }
