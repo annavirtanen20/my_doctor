@@ -168,3 +168,17 @@ export function PaperclipIcon({ className = "w-5 h-5" }: IconProps) {
     </svg>
   );
 }
+
+/** Логотип web-doctor: зелёный медицинский крест над раскрытой ладонью. */
+export function LogoMark({ className = "w-10 h-10" }: IconProps) {
+  return (
+    <svg viewBox="0 0 40 40" className={className} aria-hidden="true">
+      <rect x="16" y="3" width="8" height="21" rx="2.2" fill="#16a34a" />
+      <rect x="9.5" y="9.5" width="21" height="8" rx="2.2" fill="#16a34a" />
+      <path
+        d="M3.5 24.2c1.4-1 3.2-.6 4.1.8l2.6 3.6c.5.7 1.3 1.1 2.2 1.1H24c1.4 0 2.5 1.1 2.5 2.5H15.5v.8H27c.9 0 1.7-.4 2.3-1l5.6-5.9c1-1 2.6-1 3.5.1.8.9.8 2.2 0 3.1l-6.2 7.1c-1.5 1.7-3.6 2.6-5.8 2.6H13.2c-2.3 0-4.4-1.1-5.7-3L3 27.3c-.7-1-.5-2.3.5-3.1z"
+        fill="#0f766e"
+      />
+    </svg>
+  );
+}

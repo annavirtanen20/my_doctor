@@ -31,6 +31,7 @@ import {
   FileMedicalIcon,
   PlusIcon,
   HeartPulseIcon,
+  LogoMark,
   PhoneIcon,
   ShieldCheckIcon,
   StethoscopeIcon,
@@ -490,12 +491,10 @@ export default function HomePage() {
             type="button"
             onClick={() => goToTab("help")}
             className="flex items-center gap-2.5 min-h-[44px]"
-            aria-label={`${APP_NAME}, на главную`}
+            aria-label="web-doctor, на главную"
           >
-            <span aria-hidden="true" className="w-9 h-9 rounded-xl bg-teal-700 text-white flex items-center justify-center text-xl font-extrabold">
-              +
-            </span>
-            <span className="text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap">{APP_NAME}</span>
+            <LogoMark className="w-10 h-10 shrink-0" />
+            <span className="text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap">web-doctor</span>
           </button>
 
           <nav aria-label="Разделы" className="hidden md:flex items-center gap-1">
