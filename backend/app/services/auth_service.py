@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
+from app.core.config import is_local_dev, settings
 from app.db.models import (
     Account,
     AuthChallenge,
@@ -51,7 +51,7 @@ def _aware(dt: datetime) -> datetime:
 def _pepper() -> bytes:
     pepper = settings.auth_pepper.strip()
     if len(pepper) < 32:
-        if settings.app_env.strip().lower() != "development":
+        if not is_local_dev():
             raise HTTPException(
                 status_code=503,
                 detail="Вход не настроен: задайте AUTH_PEPPER (не короче 32 символов) в .env.",

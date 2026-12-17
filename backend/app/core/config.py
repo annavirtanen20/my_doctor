@@ -79,6 +79,36 @@ class Settings(BaseSettings):
 settings = Settings()
 
 
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _host_of(url: str) -> str:
+    from urllib.parse import urlparse
+
+    return (urlparse(url.strip()).hostname or "").lower()
+
+
+def is_local_dev() -> bool:
+    """
+    Режим разработки на своём компьютере: APP_ENV=development И фронтенд на localhost.
+    Только тогда код входа показывается в ответе API, а Swagger открыт.
+    Если сервер смотрит в интернет (PUBLIC_APP_URL не localhost), режим выключается сам,
+    даже если APP_ENV забыли поменять.
+    """
+    if settings.app_env.strip().lower() != "development":
+        return False
+    host = _host_of(settings.public_app_url)
+    return host in _LOCAL_HOSTS or host.endswith(".localhost")
+
+
+def allowed_cors_origins() -> list[str]:
+    origins = [o.strip().rstrip("/") for o in settings.cors_origins if o.strip() and o.strip() != "*"]
+    public = settings.public_app_url.strip().rstrip("/")
+    if public and public not in origins:
+        origins.append(public)
+    return origins
+
+
 def mask_api_key(key: str) -> str | None:
     cleaned = key.strip()
     if not cleaned:

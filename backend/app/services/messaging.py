@@ -9,7 +9,7 @@ from email.message import EmailMessage
 
 import httpx
 
-from app.core.config import settings
+from app.core.config import is_local_dev, settings
 
 log = logging.getLogger("auth.messaging")
 
@@ -28,7 +28,7 @@ def sms_configured() -> bool:
 
 def dev_mode() -> bool:
     """В разработке без настроенной почты/SMS код показывается прямо в ответе API (и в интерфейсе)."""
-    return settings.app_env.strip().lower() == "development"
+    return is_local_dev()
 
 
 def send_email_code(email: str, code: str) -> None:
