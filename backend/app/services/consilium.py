@@ -220,8 +220,9 @@ async def _call_openrouter_json(
         json=body,
         timeout=timeout_sec,
     )
-    # Если провайдер не поддерживает параметр reasoning или ZDR-роутинг для конкретной модели (400/404),
-    # повторяем запрос без этих необязательных флагов (данные уже 100% обезличены Zero-PII).
+    # Если модель не поддерживает reasoning или response_format (400/404), повторяем без них.
+    # Запрет на хранение данных у провайдера (ZDR) не снимаем никогда: если модель без него
+    # недоступна, запрос падает, и консилиум берёт резервную модель.
     if resp.status_code in (400, 404):
         print(
             f"[consilium] {model} returned HTTP {resp.status_code}: {resp.text[:220]} -> retrying with compatible params",
@@ -233,6 +234,8 @@ async def _call_openrouter_json(
             "max_tokens": max_tokens,
             "messages": body["messages"],
         }
+        if "provider" in body:
+            fallback_body["provider"] = body["provider"]
         resp = await client.post(
             f"{settings.openrouter_base_url.rstrip('/')}/chat/completions",
             headers=headers,
