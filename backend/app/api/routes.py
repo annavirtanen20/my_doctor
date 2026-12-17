@@ -576,6 +576,8 @@ def read_doctor_view(token: str, db: Session = Depends(get_db)) -> dict[str, Any
     link.views_count += 1
     db.commit()
 
+    # Пересобираем сводку при открытии: врач видит актуальные анализы в текущем формате чисел
+    account = _refresh_account_snapshot(db, account)
     snapshot = account.snapshot_json or {}
     return {
         "mode": link.mode,

@@ -5,6 +5,12 @@ interface Props {
   series: TrendSeries;
 }
 
+// После пересчёта единиц (нмоль/л → нг/мл) получаются хвосты вроде 14.984 и 30.048: округляем для показа
+function fmt(n: number, converted: boolean): string {
+  if (!converted) return String(n);
+  return String(Number(n.toFixed(Math.abs(n) >= 10 ? 1 : 2)));
+}
+
 export function BiomarkerCard({ series }: Props) {
   const latest = series.points[series.points.length - 1];
   const isLow = latest.status === "low";
@@ -12,6 +18,7 @@ export function BiomarkerCard({ series }: Props) {
   const isAbnormal = isLow || isHigh;
   // Норма не распознана ни в одном бланке: не утверждаем «В норме»
   const isUnknown = latest.status === "unknown";
+  const converted = latest.raw_unit.toLowerCase() !== series.unit.toLowerCase();
 
   // Calculate visual position of value on a 0..100% range bar where 25%..75% is the reference interval
   let dotPercent = 50;
@@ -70,7 +77,7 @@ export function BiomarkerCard({ series }: Props) {
 
       <div className="mt-3 flex items-baseline justify-between gap-2">
         <div className="text-2xl font-bold tracking-tight text-slate-900">
-          {latest.value}{" "}
+          {fmt(latest.value, converted)}{" "}
           <span className="text-xs font-medium text-slate-500">{series.unit}</span>
         </div>
         {series.points.length > 1 && (
@@ -87,7 +94,7 @@ export function BiomarkerCard({ series }: Props) {
         )}
       </div>
 
-      {latest.raw_unit.toLowerCase() !== series.unit.toLowerCase() && (
+      {converted && (
         <div className="mt-1 inline-flex items-center text-[11px] font-medium text-teal-800 bg-teal-50 px-2 py-0.5 rounded-md">
           Пересчитано из {latest.raw_value} {latest.raw_unit}
         </div>
@@ -115,8 +122,8 @@ export function BiomarkerCard({ series }: Props) {
             />
           </div>
           <div className="flex items-center justify-between text-[10px] text-slate-400 mt-1.5 px-1">
-            <span>Реф. {series.ref_low}</span>
-            <span>{series.ref_high} {series.unit}</span>
+            <span>Реф. {fmt(series.ref_low, converted)}</span>
+            <span>{fmt(series.ref_high, converted)} {series.unit}</span>
           </div>
         </div>
       )}

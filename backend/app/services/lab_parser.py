@@ -475,6 +475,18 @@ def compute_bmi(height_cm: float | None, weight_kg: float | None) -> float | Non
     return round(weight_kg / (meters * meters), 1)
 
 
+def _display_num(val: float | None) -> float | None:
+    """Для листа врача: хвосты после пересчёта единиц (14.984, 30.048) округляем, значения с бланка не трогаем."""
+    if val is None or round(val, 2) == val:
+        return val
+    return round(val, 1) if abs(val) >= 10 else round(val, 2)
+
+
+def _num_str(val: float | None) -> str:
+    shown = _display_num(val)
+    return f"{shown:g}" if shown is not None else ""
+
+
 def build_patient_snapshot(account: Any, biomarkers: list[Any], documents: list[Any]) -> dict[str, Any]:
     """
     Формирует сжатый клинический срез пациента (Patient State Snapshot < 1500 токенов),
@@ -491,7 +503,7 @@ def build_patient_snapshot(account: Any, biomarkers: list[Any], documents: list[
 
     for code, series in by_code.items():
         latest = series[-1]
-        history_str = " -> ".join(f"{item.normalized_value} ({item.observed_date})" for item in series[-4:])
+        history_str = " -> ".join(f"{_num_str(item.normalized_value)} ({item.observed_date})" for item in series[-4:])
         # Норма: из самого бланка, иначе из последнего бланка того же показателя, где она есть
         with_ref = [x for x in series if x.ref_low is not None or x.ref_high is not None]
         ref_src = latest if (latest.ref_low is not None or latest.ref_high is not None) else (
@@ -503,11 +515,11 @@ def build_patient_snapshot(account: Any, biomarkers: list[Any], documents: list[
         entry = {
             "code": code,
             "name": latest.display_name,
-            "latest_value": latest.normalized_value,
+            "latest_value": _display_num(latest.normalized_value),
             "unit": latest.normalized_unit,
             "status": status,
             "ref_range": (
-                f"{ref_low}-{ref_high}" if ref_low is not None and ref_high is not None else None
+                f"{_num_str(ref_low)}-{_num_str(ref_high)}" if ref_low is not None and ref_high is not None else None
             ),
             "trend": history_str,
         }

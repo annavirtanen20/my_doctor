@@ -230,3 +230,14 @@ def test_photo_without_text_stays_image():
     pix.set_rect(pix.irect, (200, 80, 80))
     res = prepare_attachment("rash.png", "image/png", pix.tobytes("png"))
     assert res["kind"] == "image" and res["name"] == "Фото"
+
+
+def test_converted_values_are_rounded_for_display():
+    from app.services.lab_parser import _display_num, _num_str
+
+    assert _display_num(14.984) == 15.0
+    assert _num_str(30.048) == "30"
+    # значения с бланка с двумя знаками остаются как есть
+    assert _num_str(10.05) == "10.05"
+    assert _num_str(100.16) == "100.16"
+    assert _num_str(0.4) == "0.4"
