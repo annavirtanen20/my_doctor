@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 import re
 import pymupdf as fitz
 
+from app.services.ocr import MAX_OCR_PAGES, ocr_image_bytes, ocr_pdf_page, page_needs_ocr
+
 
 @dataclass
 class ScrubResult:
@@ -12,6 +14,8 @@ class ScrubResult:
     redacted_types: list[str] = field(default_factory=list)
     detected_birth_year: int | None = None
     matched_spans: list[str] = field(default_factory=list)
+    # Сколько страниц/картинок пришлось распознавать (скан без текстового слоя)
+    ocr_pages: int = 0
 
 
 # Словарь стоп-слов, чтобы медицинские термины из 3 слов с заглавной не путались с ФИО
@@ -192,11 +196,20 @@ def scrub_pdf_bytes_in_memory(pdf_bytes: bytes) -> tuple[bytes, ScrubResult]:
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     try:
         pages_text: list[str] = []
+        ocr_pages = 0
         for page in doc:
-            pages_text.append(page.get_text("text"))
+            text = page.get_text("text")
+            # Скан без текстового слоя: распознаём на сервере, в памяти
+            if page_needs_ocr(text) and ocr_pages < MAX_OCR_PAGES:
+                recognized = ocr_pdf_page(page)
+                if recognized.strip():
+                    text = recognized
+                    ocr_pages += 1
+            pages_text.append(text)
         full_raw_text = "\n".join(pages_text)
 
         scrub_res = scrub_text_pii(full_raw_text)
+        scrub_res.ocr_pages = ocr_pages
 
         # Выжигаем найденные фрагменты ПДн непосредственно из векторного/текстового слоя PDF
         unique_spans = {s.strip() for s in scrub_res.matched_spans if len(s.strip()) >= 4}
@@ -225,3 +238,11 @@ def assert_outbound_payload_has_no_pii(text_payload: str) -> str:
     """
     checked = scrub_text_pii(text_payload)
     return checked.scrubbed_text
+
+
+def scrub_image_document_in_memory(image_bytes: bytes) -> ScrubResult:
+    """Фото бланка или выписки: распознаём текст на сервере и чистим его от ПДн."""
+    text = ocr_image_bytes(image_bytes)
+    res = scrub_text_pii(text)
+    res.ocr_pages = 1 if text.strip() else 0
+    return res

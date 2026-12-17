@@ -7,6 +7,7 @@
 - Фото перекодируются заново (PyMuPDF → JPEG): EXIF, геометки, модель камеры и прочие
   метаданные при этом теряются, большие снимки уменьшаются.
 - Из PDF и текста извлекается только текст и прогоняется через PII-фильтр.
+  Скан без текстового слоя распознаётся на нашем сервере (Tesseract), см. app/services/ocr.py.
 - Видео на сервер не приходит: браузер сам вынимает несколько кадров и шлёт их как фото.
 """
 from __future__ import annotations
@@ -17,6 +18,7 @@ from dataclasses import dataclass
 
 import pymupdf as fitz
 
+from app.services.ocr import ocr_available
 from app.services.pii_scrubber import scrub_pdf_bytes_in_memory, scrub_text_pii
 
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024
@@ -131,7 +133,9 @@ def prepare_attachment(filename: str, content_type: str | None, raw: bytes) -> d
     text = scrub.scrubbed_text.strip()
     if not text:
         raise AttachmentError(
-            "В файле не нашлось текста. Если это скан, сфотографируйте нужный фрагмент без ФИО."
+            "Не получилось распознать текст в файле. Если это скан, сфотографируйте нужный фрагмент без ФИО."
+            if ocr_available()
+            else "В файле не нашлось текста. Если это скан, сфотографируйте нужный фрагмент без ФИО."
         )
     return {
         "kind": "document",
@@ -139,4 +143,5 @@ def prepare_attachment(filename: str, content_type: str | None, raw: bytes) -> d
         "text": text[:MAX_DOC_TEXT_CHARS],
         "truncated": len(text) > MAX_DOC_TEXT_CHARS,
         "pii_redacted_count": scrub.redacted_count,
+        "ocr_used": scrub.ocr_pages > 0,
     }

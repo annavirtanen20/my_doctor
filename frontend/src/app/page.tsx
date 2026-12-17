@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import {
   APP_NAME,
+  apiErrorMessage,
   apiFetch,
   MedicalDoc,
   MedicationItem,
@@ -232,7 +233,10 @@ export default function HomePage() {
       );
       await refreshAll(accountId);
     } catch (err: any) {
-      showToast("err", "Не получилось загрузить файл. Проверьте, что это PDF или текст, и попробуйте ещё раз.");
+      showToast(
+        "err",
+        apiErrorMessage(err, "Не получилось загрузить файл. Проверьте, что это PDF, фото или текст, и попробуйте ещё раз.")
+      );
     } finally {
       setUploading(false);
     }
@@ -553,7 +557,7 @@ export default function HomePage() {
                       Добавьте анализы
                     </h2>
                     <p className="text-sm text-slate-600 mt-1 max-w-xl">
-                      PDF-бланк из Инвитро, Гемотеста, Хеликса, KDL или выписка врача. Ваши ФИО, телефон и адрес мы удаляем ещё до сохранения. Анализы помогают точнее разобрать самочувствие.
+                      PDF-бланк из Инвитро, Гемотеста, Хеликса, KDL, выписка врача или фото бумажного бланка. Ваши ФИО, телефон и адрес мы удаляем ещё до сохранения. Анализы помогают точнее разобрать самочувствие.
                     </p>
                   </div>
                 </div>
@@ -562,10 +566,10 @@ export default function HomePage() {
               <div className="mt-5 flex flex-wrap items-center gap-3">
                 <label className="cursor-pointer inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-teal-700 text-white text-sm font-semibold hover:bg-teal-800 shadow-sm transition">
                   <UploadCloudIcon className="w-4 h-4" />
-                  <span>{uploading ? "Загружаем…" : "Загрузить PDF"}</span>
+                  <span>{uploading ? "Распознаём…" : "Загрузить PDF или фото"}</span>
                   <input
                     type="file"
-                    accept=".pdf,.txt"
+                    accept=".pdf,.txt,application/pdf,text/plain,image/*"
                     onChange={handleFileInput}
                     disabled={uploading}
                     className="hidden"

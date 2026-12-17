@@ -35,6 +35,7 @@ from app.schemas.api import (
 )
 from app.services.attachments import (
     MAX_ATTACHMENTS,
+    IMAGE_EXTENSIONS,
     MAX_DOC_TEXT_CHARS,
     AttachmentError,
     prepare_attachment,
@@ -50,7 +51,12 @@ from app.services.lab_parser import (
     detect_lab_name,
     parse_lab_biomarkers,
 )
-from app.services.pii_scrubber import scrub_pdf_bytes_in_memory, scrub_text_pii
+from app.services.ocr import ocr_available
+from app.services.pii_scrubber import (
+    scrub_image_document_in_memory,
+    scrub_pdf_bytes_in_memory,
+    scrub_text_pii,
+)
 
 router = APIRouter()
 
@@ -126,6 +132,7 @@ def health_check() -> dict[str, Any]:
         "status": "ok",
         "app_name": settings.app_name,
         "zero_pii_mode": True,
+        "ocr_available": ocr_available(),
         "openrouter_configured": bool(settings.openrouter_api_key.strip()),
         "key_masked": mask_api_key(settings.openrouter_api_key),
         "consilium_models": [
@@ -329,17 +336,32 @@ async def upload_document_file(
     filename = file.filename or "Бланк анализа"
     safe_title = scrub_text_pii(filename).scrubbed_text
 
-    if filename.lower().endswith(".pdf") or (file.content_type and "pdf" in file.content_type.lower()):
+    ctype = (file.content_type or "").lower()
+    if filename.lower().endswith(".pdf") or "pdf" in ctype:
         try:
             _clean_pdf_bytes, scrub = scrub_pdf_bytes_in_memory(raw_bytes)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Не удалось прочитать PDF-файл: {exc}") from exc
+    elif ctype.startswith("image/") or filename.lower().endswith(IMAGE_EXTENSIONS):
+        # Фото бланка: распознаём текст у себя, сама картинка нигде не сохраняется
+        if not ocr_available():
+            raise HTTPException(
+                status_code=400,
+                detail="Распознавание фото на этом сервере не настроено. Загрузите PDF или вставьте текст.",
+            )
+        scrub = scrub_image_document_in_memory(raw_bytes)
     else:
         try:
             decoded_text = raw_bytes.decode("utf-8", errors="replace")
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Неподдерживаемый формат файла: {exc}") from exc
         scrub = scrub_text_pii(decoded_text)
+
+    if not scrub.scrubbed_text.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Не получилось распознать текст. Сфотографируйте бланк ровно, при хорошем свете, или загрузите PDF.",
+        )
 
     doc = _ingest_scrubbed_document(
         db=db,
