@@ -333,13 +333,36 @@ def _normalize_unit_and_value(spec: BiomarkerSpec, raw_val: float, raw_unit: str
     return round(raw_val, 3), raw_unit.strip() or spec.canonical_unit, True or out_of_plausible
 
 
+_UNIT_PATTERN = (
+    r"(?:мкМЕ/мл|мЕд/л|мМЕ/л|пмоль/л|нмоль/л|мкмоль/л|ммоль/л|нг/мл|нг/дл|пг/мл|мкг/л|мкг/дл|мг/л|мг/дл|г/л|г/дл|"
+    r"Ед/л|МЕ/л|10\^9/л|\*10\^9/л|тыс/мкл|мм/час|мм/ч|%|[A-Za-z]+/[A-Za-z]+)"
+)
+
 LINE_REGEX = re.compile(
     r"^\s*(?P<name>[А-Яа-яЁёA-Za-z0-9\-\s()/.,]{2,65}?)"
-    r"[\s:\t]+(?P<val>[<>]?\s*\d+(?:[.,]\d+)?)\s*\*?\s*"
-    r"(?P<unit>(?:мкМЕ/мл|мЕд/л|мМЕ/л|пмоль/л|нмоль/л|мкмоль/л|ммоль/л|нг/мл|нг/дл|пг/мл|мкг/л|мкг/дл|мг/л|мг/дл|г/л|г/дл|Ед/л|МЕ/л|10\^9/л|\*10\^9/л|тыс/мкл|мм/час|мм/ч|%|[A-Za-z]+/[A-Za-z]+))?"
-    r"(?:[\s|;,(]+(?:реф(?:еренс(?:ные)?)?\.?\s*[:\-]?\s*)?(?P<ref_low>\d+(?:[.,]\d+)?)\s*[\-–—]\s*(?P<ref_high>\d+(?:[.,]\d+)?))?",
+    # Число не должно быть частью названия: «Витамин D, 25-ОН 28,5» — значение 28,5, а не 25
+    r"[\s:\t]+(?P<val>[<>]?\s*\d+(?:[.,]\d+)?)(?!\d|[.,]\d)(?!\s*[-–]?\s*\(?\s*(?:ОН|OH|0H|ОH|OН)\b)\s*\*?\s*"
+    r"(?P<unit>" + _UNIT_PATTERN + r")?"
+    r"(?:[\s|;,(]*(?:реф(?:еренс(?:ные)?)?\.?\s*[:\-]?\s*)?(?P<ref_low>\d+(?:[.,]\d+)?)\s*[\-–—]\s*(?P<ref_high>\d+(?:[.,]\d+)?))?",
     re.IGNORECASE,
 )
+
+# Единица перед значением: «ТТГ, мкМЕ/мл 2,31 0,4-4,0» (так пишут Инвитро и Гемотест)
+_UNIT_AT_END_OF_NAME = re.compile(r"[,\s]+(?P<unit>" + _UNIT_PATTERN + r")\s*$", re.IGNORECASE)
+
+# Частые ошибки распознавания на фото бланков
+_OCR_FIXES: list[tuple[re.Pattern[str], str]] = [
+    # «ТТГ» → «TIT», «TTГ», «ТТT»…
+    (re.compile(r"(?<![\wА-Яа-яЁё])[TТ][IlТT1|][TТГr](?![\wА-Яа-яЁё])"), "ТТГ"),
+    # «Витамин D» → «Витамин О», «Витамин 0»
+    (re.compile(r"(витамин)\s+[ОO0](?=[\s,(]|$)", re.IGNORECASE), r"\1 D"),
+]
+
+
+def _fix_ocr_confusions(line: str) -> str:
+    for pattern, repl in _OCR_FIXES:
+        line = pattern.sub(repl, line)
+    return line
 
 
 def parse_lab_biomarkers(scrubbed_text: str) -> list[ParsedBiomarker]:
@@ -356,7 +379,14 @@ def parse_lab_biomarkers(scrubbed_text: str) -> list[ParsedBiomarker]:
     for idx, line in enumerate(raw_lines):
         # Скан/фото: OCR разносит ячейки строки таблицы (название, значение, единица,
         # референс) по отдельным строкам. Склеиваем их обратно, чтобы не потерять норму.
-        if not re.search(r"\d", line) and idx + 1 < len(raw_lines) and re.search(r"\d", raw_lines[idx + 1]):
+        # Название может содержать цифры («Витамин D, 25-ОН»), поэтому смотрим, нет ли в строке
+        # своего значения, а не просто цифр.
+        if (
+            idx + 1 < len(raw_lines)
+            and re.search(r"[А-Яа-яЁёA-Za-z]{2}", line)
+            and not LINE_REGEX.search(line)
+            and re.search(r"\d", raw_lines[idx + 1])
+        ):
             parts = [line]
             for nxt in raw_lines[idx + 1 : idx + 5]:
                 if not _looks_like_cell(nxt):
@@ -366,6 +396,7 @@ def parse_lab_biomarkers(scrubbed_text: str) -> list[ParsedBiomarker]:
         merged_lines.append(line)
 
     for line in merged_lines:
+        line = _fix_ocr_confusions(line)
         if any(skip in line.lower() for skip in ("год рождения", "дата взятия", "дата выдачи", "телефон", "страница")):
             continue
         m = LINE_REGEX.search(line)
@@ -384,6 +415,11 @@ def parse_lab_biomarkers(scrubbed_text: str) -> list[ParsedBiomarker]:
             continue
 
         raw_unit = (m.group("unit") or "").strip()
+        if not raw_unit:
+            unit_in_name = _UNIT_AT_END_OF_NAME.search(raw_name)
+            if unit_in_name:
+                raw_unit = unit_in_name.group("unit")
+                raw_name = raw_name[: unit_in_name.start()].strip(" :-–,\t")
         ref_low_str = m.group("ref_low")
         ref_high_str = m.group("ref_high")
 

@@ -60,3 +60,26 @@ def test_cors_header_not_reflected_for_foreign_origin():
         assert "access-control-allow-origin" not in {k.lower() for k in r.headers}
         r = c.get("/api/v1/health", headers={"Origin": "http://localhost:3000"})
         assert r.headers.get("access-control-allow-origin") == "http://localhost:3000"
+
+
+def _codes(text):
+    from app.services.lab_parser import parse_lab_biomarkers
+
+    return {b.canonical_code: (b.raw_value, b.raw_unit, b.ref_low, b.ref_high) for b in parse_lab_biomarkers(text)}
+
+
+def test_vitamin_d_value_not_taken_from_25_oh_in_name():
+    assert _codes("Витамин D, 25-ОН 28,5 нг/мл 30-100")["VIT_D"] == (28.5, "нг/мл", 30.0, 100.0)
+    assert _codes("Витамин D 25-OH 71 нмоль/л 75-250")["VIT_D"][0] == 71.0
+
+
+def test_unit_before_value_keeps_unit_and_reference():
+    assert _codes("ТТГ, мкМЕ/мл 2,31 0,4-4,0")["TSH"] == (2.31, "мкМЕ/мл", 0.4, 4.0)
+
+
+def test_ocr_confusions_on_photo_of_lab_form():
+    # Так Tesseract прочитал фото бланка Инвитро: «ТТГ» → «TIT», «Витамин D» → «Витамин О»
+    ocr = "Исследование\nРезультат\nTIT\n2,31\nмкМЕ/мл\n0,4 - 4,0\nВитамин О, 25-ОН\n28,5\nнг/мл\n30 - 100\n"
+    codes = _codes(ocr)
+    assert codes["TSH"] == (2.31, "мкМЕ/мл", 0.4, 4.0)
+    assert codes["VIT_D"] == (28.5, "нг/мл", 30.0, 100.0)
