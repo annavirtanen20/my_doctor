@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from app.core.config import settings
@@ -25,3 +25,6 @@ def init_db() -> None:
     from app.db import models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
+    # Вариант пола «Другой» убран из анкеты: старые записи переводим в «не указан».
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE accounts SET sex = NULL WHERE sex = 'other'"))

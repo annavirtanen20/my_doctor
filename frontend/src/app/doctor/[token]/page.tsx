@@ -121,9 +121,9 @@ export default function DoctorViewPage() {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-5">
         <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 text-xs space-y-1">
           <div className="font-semibold text-slate-900">Антропометрия</div>
-          <div>Пол: {pf.sex === "female" ? "Женский" : pf.sex === "male" ? "Мужской" : pf.sex}</div>
+          <div>Пол: {pf.sex === "female" ? "Женский" : pf.sex === "male" ? "Мужской" : "не указан"}</div>
           <div>Год рождения: {pf.birth_year || "—"} ({pf.age_range})</div>
-          <div>Группа крови: {pf.blood_type || "—"}</div>
+          <div>Группа крови: {pf.blood_type ? pf.blood_type.replace("Rh-", "Rh−") : "—"}</div>
           <div>
             Рост / Вес / ИМТ: {pf.height_cm || "—"} см / {pf.weight_kg || "—"} кг /{" "}
             {pf.bmi || "—"}

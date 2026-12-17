@@ -14,7 +14,7 @@ export interface ProfileData {
   account_id: string;
   birth_year: number | null;
   age_range: string;
-  sex: "female" | "male" | "other" | null;
+  sex: "female" | "male" | null;
   blood_type: string | null;
   height_cm: number | null;
   weight_kg: number | null;

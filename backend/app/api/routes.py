@@ -61,6 +61,7 @@ from app.services.lab_parser import (
     status_for_value,
 )
 from app.services.ocr import ocr_available
+from app.services.profile_fields import normalize_blood_type, normalize_sex
 from app.services.pii_scrubber import (
     scrub_image_document_in_memory,
     scrub_pdf_bytes_in_memory,
@@ -85,8 +86,8 @@ def _account_to_profile_response(account: Account) -> ProfileResponse:
         account_id=account.id,
         birth_year=account.birth_year,
         age_range=compute_age_range(account.birth_year),
-        sex=account.sex,
-        blood_type=account.blood_type,
+        sex=normalize_sex(account.sex),
+        blood_type=normalize_blood_type(account.blood_type),
         height_cm=account.height_cm,
         weight_kg=account.weight_kg,
         bmi=compute_bmi(account.height_cm, account.weight_kg),
@@ -208,9 +209,10 @@ def upsert_profile(
 
     if payload.birth_year is not None:
         account.birth_year = payload.birth_year
-    if payload.sex is not None:
+    # Пол и группу крови можно сбросить («Не указан» / «Не знаю»), если поле передано явно.
+    if "sex" in payload.model_fields_set:
         account.sex = payload.sex
-    if payload.blood_type is not None:
+    if "blood_type" in payload.model_fields_set:
         account.blood_type = payload.blood_type
     if payload.height_cm is not None:
         account.height_cm = payload.height_cm
@@ -564,10 +566,10 @@ def read_doctor_view(token: str, db: Session = Depends(get_db)) -> dict[str, Any
             "Не содержит автоматических диагностических заключений ИИ."
         ),
         "patient_facts": {
-            "sex": account.sex or "не указан",
+            "sex": normalize_sex(account.sex) or "не указан",
             "birth_year": account.birth_year,
             "age_range": compute_age_range(account.birth_year),
-            "blood_type": account.blood_type,
+            "blood_type": normalize_blood_type(account.blood_type),
             "height_cm": account.height_cm,
             "weight_kg": account.weight_kg,
             "bmi": compute_bmi(account.height_cm, account.weight_kg),

@@ -5,6 +5,8 @@ from datetime import date, datetime
 import re
 from typing import Any
 
+from app.services.profile_fields import normalize_blood_type, normalize_sex
+
 
 @dataclass(frozen=True)
 class BiomarkerSpec:
@@ -487,10 +489,10 @@ def build_patient_snapshot(account: Any, biomarkers: list[Any], documents: list[
     ][:5]
 
     return {
-        "sex": account.sex or "unknown",
+        "sex": normalize_sex(account.sex) or "unknown",
         "age_range": compute_age_range(account.birth_year),
         "bmi": compute_bmi(account.height_cm, account.weight_kg),
-        "blood_type": account.blood_type,
+        "blood_type": normalize_blood_type(account.blood_type),
         "chronic_conditions": account.chronic_conditions or [],
         "allergies": account.allergies or [],
         "surgeries": account.surgeries or [],

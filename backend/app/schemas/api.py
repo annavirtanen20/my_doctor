@@ -3,7 +3,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from app.services.profile_fields import normalize_blood_type, normalize_sex
 
 
 class MedicationItem(BaseModel):
@@ -15,8 +17,8 @@ class MedicationItem(BaseModel):
 class ProfileUpsertRequest(BaseModel):
     account_id: str | None = None
     birth_year: int | None = Field(default=None, ge=1910, le=2026)
-    sex: Literal["female", "male", "other"] | None = None
-    blood_type: str | None = None
+    sex: Literal["female", "male"] | None = None
+    blood_type: str | None = Field(default=None, max_length=32)
     height_cm: float | None = Field(default=None, ge=30, le=260)
     weight_kg: float | None = Field(default=None, ge=2, le=400)
     chronic_conditions: list[str] = Field(default_factory=list)
@@ -25,6 +27,17 @@ class ProfileUpsertRequest(BaseModel):
     current_medications: list[MedicationItem] = Field(default_factory=list)
     family_history: list[str] = Field(default_factory=list)
     emergency_contact_note: str | None = None
+
+    @field_validator("sex", mode="before")
+    @classmethod
+    def _sex(cls, v: object) -> object:
+        # Вариант «Другой» убран из анкеты: старые клиенты, приславшие «other», получают «не указан».
+        return None if v in ("other", "") else v
+
+    @field_validator("blood_type", mode="after")
+    @classmethod
+    def _blood_type(cls, v: str | None) -> str | None:
+        return normalize_blood_type(v)
 
 
 class ProfileResponse(BaseModel):

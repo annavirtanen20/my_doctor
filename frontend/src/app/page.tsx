@@ -58,6 +58,18 @@ function ingestResultText(doc: MedicalDoc): string {
   return `${hidden}, распознано показателей: ${doc.biomarkers.length}.`;
 }
 
+// Значения совпадают с backend/app/services/profile_fields.py (BLOOD_TYPES).
+const BLOOD_TYPES = [
+  "O(I) Rh+",
+  "O(I) Rh-",
+  "A(II) Rh+",
+  "A(II) Rh-",
+  "B(III) Rh+",
+  "B(III) Rh-",
+  "AB(IV) Rh+",
+  "AB(IV) Rh-",
+];
+
 export default function HomePage() {
   const [accountId, setAccountId] = useState<string>("");
   const [me, setMe] = useState<Me | null>(null);
@@ -69,7 +81,7 @@ export default function HomePage() {
 
   // Profile state (structured UX)
   const [birthYear, setBirthYear] = useState<string>("");
-  const [sex, setSex] = useState<"female" | "male" | "other" | "">("");
+  const [sex, setSex] = useState<"female" | "male" | "">("");
   const [bloodType, setBloodType] = useState<string>("");
   const [heightCm, setHeightCm] = useState<string>("");
   const [weightKg, setWeightKg] = useState<string>("");
@@ -207,8 +219,9 @@ export default function HomePage() {
         const prof = await apiFetch<ProfileData>(`/profile/${accId}`);
         setProfile(prof);
         if (prof.birth_year) setBirthYear(String(prof.birth_year));
-        if (prof.sex) setSex(prof.sex);
-        if (prof.blood_type) setBloodType(prof.blood_type);
+        // Вариант «Другой» убран: старое значение показываем как «Не указан».
+        setSex(prof.sex === "female" || prof.sex === "male" ? prof.sex : "");
+        setBloodType(prof.blood_type || "");
         if (prof.height_cm) setHeightCm(String(prof.height_cm));
         if (prof.weight_kg) setWeightKg(String(prof.weight_kg));
         setChronicList(prof.chronic_conditions || []);
@@ -828,20 +841,27 @@ export default function HomePage() {
                   <option value="">Не указан</option>
                   <option value="female">Женский</option>
                   <option value="male">Мужской</option>
-                  <option value="other">Другой</option>
                 </select>
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   Группа крови
                 </label>
-                <input
-                  type="text"
+                <select
                   value={bloodType}
                   onChange={(e) => setBloodType(e.target.value)}
-                  placeholder="Например, O(I) Rh+"
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                />
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm bg-white"
+                >
+                  <option value="">Не знаю</option>
+                  {BLOOD_TYPES.map((bt) => (
+                    <option key={bt} value={bt}>
+                      {bt.replace("Rh-", "Rh−")}
+                    </option>
+                  ))}
+                  {bloodType && !BLOOD_TYPES.includes(bloodType) && (
+                    <option value={bloodType}>{bloodType} (как было записано)</option>
+                  )}
+                </select>
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
