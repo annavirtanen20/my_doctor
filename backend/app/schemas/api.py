@@ -107,9 +107,21 @@ class DoctorShareOut(BaseModel):
     share_path: str
 
 
+class ConsiliumAttachment(BaseModel):
+    """Вложение к жалобе, уже обезличенное сервером (POST /consilium/attachments)."""
+
+    kind: Literal["image", "document"]
+    name: str = Field(default="", max_length=200)
+    # image: JPEG без метаданных в base64 (~1600 px по длинной стороне)
+    data_base64: str | None = Field(default=None, max_length=3_000_000)
+    # document: текст из PDF/TXT после PII-фильтра
+    text: str | None = Field(default=None, max_length=8000)
+
+
 class InterviewRequest(BaseModel):
     account_id: str | None = None  # устарело: аккаунт берётся из сессии
     complaints: str = Field(..., min_length=3)
+    attachments: list[ConsiliumAttachment] = Field(default_factory=list, max_length=5)
 
 
 class InterviewResponse(BaseModel):
@@ -122,6 +134,7 @@ class ConsiliumRunRequest(BaseModel):
     account_id: str | None = None  # устарело: аккаунт берётся из сессии
     complaints: str = Field(..., min_length=3)
     clarifications: dict[str, str] = Field(default_factory=dict)
+    attachments: list[ConsiliumAttachment] = Field(default_factory=list, max_length=5)
 
 
 class FeedbackRequest(BaseModel):

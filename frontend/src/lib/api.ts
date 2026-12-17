@@ -115,3 +115,33 @@ export async function apiFetch<T>(
   }
   return res.json() as Promise<T>;
 }
+
+/** Вложение к жалобе, уже обезличенное сервером (POST /consilium/attachments). */
+export type ConsiliumAttachment =
+  | {
+      kind: "image";
+      name: string;
+      mime: string;
+      data_base64: string;
+      width: number;
+      height: number;
+    }
+  | {
+      kind: "document";
+      name: string;
+      text: string;
+      truncated: boolean;
+      pii_redacted_count: number;
+    };
+
+/** Достаёт понятное пользователю сообщение из ошибки apiFetch ({"detail": "..."}). */
+export function apiErrorMessage(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : "";
+  try {
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.detail === "string") return parsed.detail;
+  } catch {
+    // не JSON
+  }
+  return fallback;
+}

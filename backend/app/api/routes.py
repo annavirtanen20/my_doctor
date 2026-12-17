@@ -20,6 +20,7 @@ from app.db.models import (
 )
 from app.schemas.api import (
     BiomarkerOut,
+    ConsiliumAttachment,
     ConsiliumRunRequest,
     DoctorShareCreateRequest,
     DoctorShareOut,
@@ -31,6 +32,13 @@ from app.schemas.api import (
     ProfileResponse,
     ProfileUpsertRequest,
     TextDocumentIngestRequest,
+)
+from app.services.attachments import (
+    MAX_ATTACHMENTS,
+    MAX_DOC_TEXT_CHARS,
+    AttachmentError,
+    prepare_attachment,
+    resanitize_image_base64,
 )
 from app.services.clinical_knowledge import filter_meaningful_items
 from app.services.consilium import generate_interview_questions, run_blind_consilium
@@ -540,6 +548,49 @@ def revoke_doctor_share_link(
     return {"revoked": True, "token": token}
 
 
+@router.post("/consilium/attachments")
+async def prepare_consilium_attachment(
+    file: UploadFile = File(...),
+    account: Account = Depends(get_current_account),
+) -> dict[str, Any]:
+    """
+    Обезличивает одно вложение к жалобе и возвращает его клиенту. Ничего не сохраняет:
+    фото перекодируется без EXIF/геометок, из PDF и TXT остаётся только текст после PII-фильтра.
+    """
+    raw = await file.read()
+    try:
+        return prepare_attachment(file.filename or "", file.content_type, raw)
+    except AttachmentError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _split_attachments(
+    items: list[ConsiliumAttachment],
+) -> tuple[list[dict[str, str]], list[str]]:
+    """Делит вложения на тексты и фото, заново проверяя всё, что пришло от клиента."""
+    if len(items) > MAX_ATTACHMENTS:
+        raise HTTPException(status_code=400, detail=f"Не больше {MAX_ATTACHMENTS} вложений")
+    documents: list[dict[str, str]] = []
+    images: list[str] = []
+    for item in items:
+        name = scrub_text_pii(item.name or "").scrubbed_text[:120]
+        if item.kind == "image":
+            if not item.data_base64:
+                continue
+            try:
+                images.append(resanitize_image_base64(item.data_base64).data_base64)
+            except AttachmentError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        elif item.text and item.text.strip():
+            documents.append(
+                {
+                    "name": name,
+                    "text": scrub_text_pii(item.text).scrubbed_text[:MAX_DOC_TEXT_CHARS],
+                }
+            )
+    return documents, images
+
+
 @router.post("/consilium/interview", response_model=InterviewResponse)
 async def consilium_interview(
     payload: InterviewRequest,
@@ -547,7 +598,10 @@ async def consilium_interview(
 ) -> InterviewResponse:
     ensure_owner(payload.account_id, account)
     snapshot = account.snapshot_json or {}
-    res = await generate_interview_questions(payload.complaints, snapshot)
+    documents, images = _split_attachments(payload.attachments)
+    res = await generate_interview_questions(
+        payload.complaints, snapshot, documents=documents, images_base64=images
+    )
     return InterviewResponse(**res)
 
 
@@ -562,11 +616,14 @@ async def consilium_execute(
         account = _refresh_account_snapshot(db, account)
 
     snapshot = account.snapshot_json or {}
+    documents, images = _split_attachments(payload.attachments)
     try:
         result = await run_blind_consilium(
             complaints=payload.complaints,
             clarifications=payload.clarifications,
             snapshot=snapshot,
+            documents=documents,
+            images_base64=images,
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc

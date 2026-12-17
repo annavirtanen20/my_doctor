@@ -1,0 +1,142 @@
+"""
+Вложения к жалобе («+» под полем симптомов): фото, кадры из видео, PDF и текст.
+
+Принципы приватности:
+- Ничего не пишем на диск и в базу: файл обрабатывается в памяти и возвращается клиенту
+  в обезличенном виде, а клиент присылает его обратно вместе с запросом консилиума.
+- Фото перекодируются заново (PyMuPDF → JPEG): EXIF, геометки, модель камеры и прочие
+  метаданные при этом теряются, большие снимки уменьшаются.
+- Из PDF и текста извлекается только текст и прогоняется через PII-фильтр.
+- Видео на сервер не приходит: браузер сам вынимает несколько кадров и шлёт их как фото.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+from dataclasses import dataclass
+
+import pymupdf as fitz
+
+from app.services.pii_scrubber import scrub_pdf_bytes_in_memory, scrub_text_pii
+
+MAX_UPLOAD_BYTES = 15 * 1024 * 1024
+MAX_IMAGE_SIDE = 1600
+JPEG_QUALITY = 82
+MAX_DOC_TEXT_CHARS = 6000
+MAX_ATTACHMENTS = 5
+# Ограничение на уже обработанный снимок, который клиент присылает обратно
+MAX_PREPARED_IMAGE_BYTES = 2 * 1024 * 1024
+
+IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp")
+TEXT_EXTENSIONS = (".txt",)
+
+
+class AttachmentError(ValueError):
+    """Понятная пользователю причина, почему файл не принят."""
+
+
+@dataclass
+class PreparedImage:
+    data_base64: str
+    width: int
+    height: int
+
+
+def sanitize_image_bytes(raw: bytes) -> PreparedImage:
+    """Декодирует картинку, уменьшает и перекодирует в JPEG без метаданных."""
+    try:
+        pix = fitz.Pixmap(raw)
+    except Exception as exc:
+        raise AttachmentError(
+            "Не получилось открыть фото. Подойдут JPEG, PNG или WebP."
+        ) from exc
+
+    if pix.alpha or pix.colorspace is None or pix.colorspace.n != 3:
+        # Приводим к RGB без прозрачности: JPEG её не поддерживает
+        pix = fitz.Pixmap(fitz.csRGB, pix, 0)
+
+    # shrink уменьшает в 2^n раз — грубо, но достаточно, чтобы влезть в лимит
+    n = 0
+    while max(pix.width, pix.height) / (2 ** n) > MAX_IMAGE_SIDE * 1.4 and n < 5:
+        n += 1
+    if n:
+        pix.shrink(n)
+
+    jpeg = pix.tobytes("jpg", jpg_quality=JPEG_QUALITY)
+    return PreparedImage(
+        data_base64=base64.b64encode(jpeg).decode("ascii"),
+        width=pix.width,
+        height=pix.height,
+    )
+
+
+def resanitize_image_base64(data_base64: str) -> PreparedImage:
+    """Снимок пришёл обратно от клиента: не доверяем ему и ещё раз чистим."""
+    try:
+        raw = base64.b64decode(data_base64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise AttachmentError("Повреждённое вложение") from exc
+    if len(raw) > MAX_PREPARED_IMAGE_BYTES:
+        raise AttachmentError("Фото слишком большое")
+    return sanitize_image_bytes(raw)
+
+
+def detect_kind(filename: str, content_type: str | None) -> str:
+    name = filename.lower()
+    ctype = (content_type or "").lower()
+    if name.endswith(".pdf") or "pdf" in ctype:
+        return "pdf"
+    if ctype.startswith("image/") or name.endswith(IMAGE_EXTENSIONS):
+        if name.endswith((".heic", ".heif")) or "heic" in ctype or "heif" in ctype:
+            raise AttachmentError(
+                "Формат HEIC пока не поддерживается. Выберите фото через «Фото и видео» "
+                "или сохраните его как JPEG."
+            )
+        return "image"
+    if ctype.startswith("video/"):
+        raise AttachmentError("Видео обрабатывается прямо в браузере: обновите страницу и попробуйте ещё раз.")
+    if name.endswith(TEXT_EXTENSIONS) or ctype.startswith("text/"):
+        return "text"
+    raise AttachmentError("Можно приложить фото, PDF или текстовый файл.")
+
+
+def prepare_attachment(filename: str, content_type: str | None, raw: bytes) -> dict:
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise AttachmentError("Файл больше 15 МБ")
+    if not raw:
+        raise AttachmentError("Файл пустой")
+
+    kind = detect_kind(filename, content_type)
+    safe_name = scrub_text_pii(filename or "Файл").scrubbed_text[:120]
+
+    if kind == "image":
+        img = sanitize_image_bytes(raw)
+        return {
+            "kind": "image",
+            "name": safe_name,
+            "mime": "image/jpeg",
+            "data_base64": img.data_base64,
+            "width": img.width,
+            "height": img.height,
+        }
+
+    if kind == "pdf":
+        try:
+            _clean, scrub = scrub_pdf_bytes_in_memory(raw)
+        except Exception as exc:
+            raise AttachmentError("Не получилось прочитать PDF") from exc
+    else:
+        scrub = scrub_text_pii(raw.decode("utf-8", errors="replace"))
+
+    text = scrub.scrubbed_text.strip()
+    if not text:
+        raise AttachmentError(
+            "В файле не нашлось текста. Если это скан, сфотографируйте нужный фрагмент без ФИО."
+        )
+    return {
+        "kind": "document",
+        "name": safe_name,
+        "text": text[:MAX_DOC_TEXT_CHARS],
+        "truncated": len(text) > MAX_DOC_TEXT_CHARS,
+        "pii_redacted_count": scrub.redacted_count,
+    }

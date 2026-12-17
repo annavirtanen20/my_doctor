@@ -141,6 +141,50 @@ def normalize_and_sort_hypotheses(items: Any) -> list[dict[str, Any]]:
     return parsed
 
 
+PHOTOS_NOTE = (
+    "К обращению приложены фото пациента (например, кожа, отёк, рана, сыпь или кадры из видео). "
+    "Опиши, что на них видно, и учитывай это осторожно: фото не заменяет очный осмотр. "
+    "Если на фото есть лицо, документ или чужие данные, не пересказывай их."
+)
+PHOTOS_UNAVAILABLE_NOTE = (
+    "[Пациент приложил фото, но этой модели они не переданы. Опирайся только на текст "
+    "и не делай выводов о том, что могло быть на фото.]"
+)
+
+
+def _build_messages(
+    system_prompt: str, user_payload: str, images_base64: list[str] | None
+) -> list[dict[str, Any]]:
+    if not images_base64:
+        return [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_payload},
+        ]
+    content: list[dict[str, Any]] = [{"type": "text", "text": user_payload + "\n\n" + PHOTOS_NOTE}]
+    for img in images_base64:
+        content.append(
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img}"}}
+        )
+    return [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": content},
+    ]
+
+
+def _attachments_case_fields(
+    documents: list[dict[str, str]] | None, photos_count: int
+) -> dict[str, Any]:
+    """Поля обезличенного кейса про вложения. Сами фото в кейс не кладём (только их число)."""
+    fields: dict[str, Any] = {}
+    if documents:
+        fields["attached_documents"] = [
+            {"name": d.get("name", ""), "text": d.get("text", "")} for d in documents
+        ]
+    if photos_count:
+        fields["attached_photos_count"] = photos_count
+    return fields
+
+
 async def _call_openrouter_json(
     client: httpx.AsyncClient,
     model: str,
@@ -149,6 +193,7 @@ async def _call_openrouter_json(
     timeout_sec: float,
     max_tokens: int = 4096,
     reasoning_effort: str | None = "low",
+    images_base64: list[str] | None = None,
 ) -> dict[str, Any]:
     headers = {
         "Authorization": f"Bearer {settings.openrouter_api_key}",
@@ -161,10 +206,7 @@ async def _call_openrouter_json(
         "temperature": 0.2,
         "max_tokens": max_tokens,
         "response_format": {"type": "json_object"},
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_payload},
-        ],
+        "messages": _build_messages(system_prompt, user_payload, images_base64),
     }
     if reasoning_effort:
         body["reasoning"] = {"effort": reasoning_effort}
@@ -197,6 +239,20 @@ async def _call_openrouter_json(
             json=fallback_body,
             timeout=timeout_sec,
         )
+        # Модель не принимает картинки: отвечаем по тексту и честно говорим ей, что фото не видно
+        if resp.status_code in (400, 404) and images_base64:
+            print(f"[consilium] {model} rejected images -> retrying text-only", flush=True)
+            fallback_body["messages"] = _build_messages(
+                system_prompt,
+                user_payload + "\n\n" + PHOTOS_UNAVAILABLE_NOTE,
+                None,
+            )
+            resp = await client.post(
+                f"{settings.openrouter_base_url.rstrip('/')}/chat/completions",
+                headers=headers,
+                json=fallback_body,
+                timeout=timeout_sec,
+            )
 
     resp.raise_for_status()
     elapsed = round(time.monotonic() - t0, 1)
@@ -298,7 +354,12 @@ def _build_smart_local_questions(complaints: str, snapshot: dict[str, Any]) -> l
     return candidates[:4]
 
 
-async def generate_interview_questions(complaints: str, snapshot: dict[str, Any]) -> dict[str, Any]:
+async def generate_interview_questions(
+    complaints: str,
+    snapshot: dict[str, Any],
+    documents: list[dict[str, str]] | None = None,
+    images_base64: list[str] | None = None,
+) -> dict[str, Any]:
     """
     Шаг 1: Проверка «красных флагов», а если их нет — генерация 4 уточняющих вопросов анамнеза,
     которые строго НЕ повторяют факты, уже указанные пациентом в жалобе.
@@ -308,7 +369,14 @@ async def generate_interview_questions(complaints: str, snapshot: dict[str, Any]
         return {"red_flag_triggered": True, "red_flag": rf, "questions": []}
 
     clean_payload = assert_outbound_payload_has_no_pii(
-        json.dumps({"complaints": complaints, "patient_snapshot": snapshot}, ensure_ascii=False)
+        json.dumps(
+            {
+                "complaints": complaints,
+                "patient_snapshot": snapshot,
+                **_attachments_case_fields(documents, len(images_base64 or [])),
+            },
+            ensure_ascii=False,
+        )
     )
 
     if settings.openrouter_api_key:
@@ -324,7 +392,12 @@ async def generate_interview_questions(complaints: str, snapshot: dict[str, Any]
         try:
             async with httpx.AsyncClient() as client:
                 parsed = await _call_openrouter_json(
-                    client, settings.model_interviewer, sys_prompt, clean_payload, timeout_sec=12.0
+                    client,
+                    settings.model_interviewer,
+                    sys_prompt,
+                    clean_payload,
+                    timeout_sec=20.0 if images_base64 else 12.0,
+                    images_base64=images_base64,
                 )
                 qs = [str(q) for q in parsed.get("questions", []) if str(q).strip()][:4]
                 if qs:
@@ -648,6 +721,8 @@ async def run_blind_consilium(
     complaints: str,
     clarifications: dict[str, str],
     snapshot: dict[str, Any],
+    documents: list[dict[str, str]] | None = None,
+    images_base64: list[str] | None = None,
 ) -> dict[str, Any]:
     """
     Полный цикл мультимодельного консилиума:
@@ -694,6 +769,7 @@ async def run_blind_consilium(
         "patient_snapshot": snapshot,
         "medication_safety_notes": med_warnings,
         "minzdrav_guidelines_context": guidelines,
+        **_attachments_case_fields(documents, len(images_base64 or [])),
     }
     # Шлюз анонимизации перед внешним миром
     scrubbed_case_str = assert_outbound_payload_has_no_pii(json.dumps(raw_case, ensure_ascii=False))
@@ -704,6 +780,19 @@ async def run_blind_consilium(
         experts, synthesis, models_used = _build_demo_consilium(
             request_uuid, anonymized_case, med_warnings, guidelines
         )
+        if documents or images_base64:
+            synthesis.setdefault("consensus_points", []).append(
+                "Демо-режим: вложения получены ("
+                + ", ".join(
+                    part
+                    for part in (
+                        f"фото: {len(images_base64)}" if images_base64 else "",
+                        f"документы: {len(documents)}" if documents else "",
+                    )
+                    if part
+                )
+                + "), но разбирать их будут только настоящие модели после подключения ключа."
+            )
         synthesis = enforce_max_urgency_rule(experts, synthesis)
         synthesis = sanitize_self_care(synthesis)
         synthesis, modified = apply_regulatory_post_filter(synthesis)
@@ -740,6 +829,7 @@ async def run_blind_consilium(
                             EXPERT_SYSTEM_PROMPT,
                             scrubbed_case_str,
                             timeout_sec=settings.consilium_timeout_seconds,
+                            images_base64=images_base64,
                         )
                         break
                     except json.JSONDecodeError as exc:
@@ -796,6 +886,7 @@ async def run_blind_consilium(
             timeout_sec=settings.consilium_timeout_seconds + 25.0,
             max_tokens=5000,
             reasoning_effort="medium",
+            images_base64=images_base64,
         )
 
     # Обязательное добавление детерминированных лекарственных предупреждений и дисклеймера

@@ -379,7 +379,7 @@ def test_expert_with_broken_json_is_retried_once(monkeypatch):
     monkeypatch.setattr(settings, "openrouter_api_key", "sk-test")
     calls: dict[str, int] = {}
 
-    async def fake_call(client, model, system_prompt, payload, timeout_sec, max_tokens=2500, reasoning_effort="low"):
+    async def fake_call(client, model, system_prompt, payload, timeout_sec, max_tokens=2500, reasoning_effort="low", images_base64=None):
         calls[model] = calls.get(model, 0) + 1
         if model == settings.model_synthesizer:
             return {"urgency_level": "soon_days", "differential_hypotheses": []}

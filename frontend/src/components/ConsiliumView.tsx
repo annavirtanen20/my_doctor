@@ -10,6 +10,7 @@ import {
   ShieldCheckIcon,
 } from "@/components/Icons";
 import type { RedFlagInfo } from "@/components/EmergencyScreen";
+import { AttachmentBar, useComplaintAttachments } from "@/components/AttachmentPicker";
 
 interface Props {
   accountId: string;
@@ -109,6 +110,8 @@ export function ConsiliumView({
   const [rating, setRating] = useState(0);
   const [feedbackNote, setFeedbackNote] = useState("");
   const [feedbackSaved, setFeedbackSaved] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const att = useComplaintAttachments();
   const topRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
 
@@ -143,7 +146,7 @@ export function ConsiliumView({
         questions: string[];
       }>("/consilium/interview", {
         method: "POST",
-        body: JSON.stringify({ account_id: accountId, complaints }),
+        body: JSON.stringify({ account_id: accountId, complaints, attachments: att.ready }),
       });
       if (res.red_flag_triggered && res.red_flag) {
         onRedFlag(res.red_flag);
@@ -176,6 +179,7 @@ export function ConsiliumView({
           account_id: accountId,
           complaints,
           clarifications: finalAnswers,
+          attachments: att.ready,
         }),
       });
       if (res.red_flag_triggered) {
@@ -213,6 +217,7 @@ export function ConsiliumView({
   function resetAll() {
     setStage("input");
     setComplaints("");
+    att.clear();
     setQuestions([]);
     setAnswers({});
     setQIndex(0);
@@ -272,14 +277,46 @@ export function ConsiliumView({
           <label htmlFor="complaints" className="sr-only">
             Опишите симптомы
           </label>
-          <textarea
-            id="complaints"
-            rows={4}
-            value={complaints}
-            onChange={(e) => setComplaints(e.target.value)}
-            placeholder="Например: со вчерашнего вечера болит голова, давит на виски…"
-            className="w-full rounded-2xl border-2 border-slate-300 bg-white px-4 py-3.5 text-lg text-slate-900 placeholder:text-slate-500 focus:outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-600/30"
-          />
+          <div
+            onDragOver={(e) => {
+              if (!e.dataTransfer.types.includes("Files")) return;
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(e) => {
+              if (!e.dataTransfer.files.length) return;
+              e.preventDefault();
+              setDragOver(false);
+              void att.addFiles(e.dataTransfer.files);
+            }}
+            className={`w-full rounded-2xl border-2 bg-white transition focus-within:border-teal-600 focus-within:ring-2 focus-within:ring-teal-600/30 ${
+              dragOver ? "border-teal-600 bg-teal-50/40" : "border-slate-300"
+            }`}
+          >
+            <textarea
+              id="complaints"
+              rows={4}
+              value={complaints}
+              onChange={(e) => setComplaints(e.target.value)}
+              onPaste={(e) => {
+                // Скриншот из буфера обмена (на компьютере): прикладываем как фото
+                const files = Array.from(e.clipboardData.files || []);
+                if (files.length) {
+                  e.preventDefault();
+                  void att.addFiles(files);
+                }
+              }}
+              placeholder="Например: со вчерашнего вечера болит голова, давит на виски…"
+              className="block w-full resize-none rounded-2xl bg-transparent px-4 pt-3.5 pb-2 text-lg text-slate-900 placeholder:text-slate-500 focus:outline-none"
+            />
+            <AttachmentBar att={att} disabled={busy} />
+          </div>
+          {att.error && (
+            <p role="alert" className="-mt-2 text-base text-rose-700">
+              {att.error}
+            </p>
+          )}
           <div className="flex flex-wrap gap-2" aria-label="Частые жалобы">
             {SYMPTOM_CHIPS.map((chip) => (
               <button
@@ -296,11 +333,11 @@ export function ConsiliumView({
           <div className="flex flex-col sm:flex-row sm:items-center gap-4">
             <button
               type="button"
-              disabled={busy || !complaints.trim()}
+              disabled={busy || att.busy || !complaints.trim()}
               onClick={handleStart}
               className="min-h-[56px] px-8 rounded-2xl bg-teal-700 text-white text-lg font-bold hover:bg-teal-800 disabled:opacity-50 focus:outline-none focus-visible:ring-4 focus-visible:ring-teal-300"
             >
-              {busy ? "Проверяем…" : "Проверить симптомы"}
+              {busy ? "Проверяем…" : att.busy ? "Готовим вложения…" : "Проверить симптомы"}
             </button>
             <span className="inline-flex items-center gap-2 text-sm text-slate-600">
               <ShieldCheckIcon className="w-5 h-5 text-teal-700" />
