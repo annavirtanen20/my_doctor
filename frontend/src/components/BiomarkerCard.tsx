@@ -10,6 +10,8 @@ export function BiomarkerCard({ series }: Props) {
   const isLow = latest.status === "low";
   const isHigh = latest.status === "high";
   const isAbnormal = isLow || isHigh;
+  // Норма не распознана ни в одном бланке: не утверждаем «В норме»
+  const isUnknown = latest.status === "unknown";
 
   // Calculate visual position of value on a 0..100% range bar where 25%..75% is the reference interval
   let dotPercent = 50;
@@ -57,10 +59,12 @@ export function BiomarkerCard({ series }: Props) {
               ? "bg-amber-100 text-amber-900"
               : isHigh
               ? "bg-rose-100 text-rose-900"
+              : isUnknown
+              ? "bg-slate-100 text-slate-700"
               : "bg-emerald-100 text-emerald-800"
           }`}
         >
-          {isLow ? "↓ Ниже нормы" : isHigh ? "↑ Выше нормы" : "В норме"}
+          {isLow ? "↓ Ниже нормы" : isHigh ? "↑ Выше нормы" : isUnknown ? "Норма не указана" : "В норме"}
         </span>
       </div>
 

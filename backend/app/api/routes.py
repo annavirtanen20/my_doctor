@@ -58,6 +58,7 @@ from app.services.lab_parser import (
     detect_document_date,
     detect_lab_name,
     parse_lab_biomarkers,
+    status_for_value,
 )
 from app.services.ocr import ocr_available
 from app.services.pii_scrubber import (
@@ -438,12 +439,7 @@ def confirm_document_biomarkers(
             mult = obs.normalized_value / obs.raw_value if obs.raw_value != 0 else 1.0
             obs.raw_value = item.corrected_value
             obs.normalized_value = round(item.corrected_value * mult, 3)
-            if obs.ref_low is not None and obs.normalized_value < obs.ref_low:
-                obs.status_flag = "low"
-            elif obs.ref_high is not None and obs.normalized_value > obs.ref_high:
-                obs.status_flag = "high"
-            else:
-                obs.status_flag = "normal"
+            obs.status_flag = status_for_value(obs.normalized_value, obs.ref_low, obs.ref_high)
         obs.confirmed_by_user = item.confirmed
         obs.needs_confirmation = not item.confirmed
 
@@ -475,21 +471,36 @@ def get_biomarker_trends(
                 "code": b.canonical_code,
                 "name": b.display_name,
                 "unit": b.normalized_unit,
-                "ref_low": b.ref_low,
-                "ref_high": b.ref_high,
+                "ref_low": None,
+                "ref_high": None,
                 "points": [],
             },
         )
-        entry["points"].append(
-            {
-                "id": b.id,
-                "date": b.observed_date,
-                "value": b.normalized_value,
-                "raw_value": b.raw_value,
-                "raw_unit": b.raw_unit,
-                "status": b.status_flag,
-            }
-        )
+        # Норма серии — из последнего бланка, где она указана
+        if b.ref_low is not None or b.ref_high is not None:
+            entry["ref_low"], entry["ref_high"] = b.ref_low, b.ref_high
+        entry["points"].append((b, b.ref_low is not None or b.ref_high is not None))
+
+    for entry in series_map.values():
+        points = []
+        for b, has_own_ref in entry["points"]:
+            if has_own_ref:
+                status = status_for_value(b.normalized_value, b.ref_low, b.ref_high)
+            else:
+                # Со скана норма могла не распознаться: сравниваем с нормой других бланков,
+                # а если её нет нигде — честно говорим, что норма неизвестна
+                status = status_for_value(b.normalized_value, entry["ref_low"], entry["ref_high"])
+            points.append(
+                {
+                    "id": b.id,
+                    "date": b.observed_date,
+                    "value": b.normalized_value,
+                    "raw_value": b.raw_value,
+                    "raw_unit": b.raw_unit,
+                    "status": status,
+                }
+            )
+        entry["points"] = points
     return {"series": list(series_map.values())}
 
 

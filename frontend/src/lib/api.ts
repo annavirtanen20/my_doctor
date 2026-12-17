@@ -38,7 +38,7 @@ export interface BiomarkerItem {
   normalized_unit: string;
   ref_low: number | null;
   ref_high: number | null;
-  status_flag: "low" | "normal" | "high" | "critical";
+  status_flag: "low" | "normal" | "high" | "critical" | "unknown";
   needs_confirmation: boolean;
   confirmed_by_user: boolean;
   observed_date: string;

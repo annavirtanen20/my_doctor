@@ -267,6 +267,34 @@ def detect_document_date(text: str) -> str:
     return date.today().isoformat()
 
 
+def status_for_value(value: float, ref_low: float | None, ref_high: float | None) -> str:
+    """low | normal | high, либо unknown, если норма неизвестна (не «В норме» по умолчанию)."""
+    if ref_low is None and ref_high is None:
+        return "unknown"
+    if ref_low is not None and value < ref_low:
+        return "low"
+    if ref_high is not None and value > ref_high:
+        return "high"
+    return "normal"
+
+
+ABNORMAL_STATUSES = ("low", "high", "critical")
+
+_CELL_TOKEN_RE = re.compile(
+    r"^(?:[<>]?\d+(?:[.,]\d+)?"  # значение
+    r"|\d+(?:[.,]\d+)?[-–—]\d+(?:[.,]\d+)?"  # диапазон 117-155
+    r"|[-–—]\d*(?:[.,]\d+)?|\d+(?:[.,]\d+)?[-–—]"  # «0.4 - 4.0», «4.1 -5.9», «4.1- 5.9»
+    r"|\S{0,10}/\S{1,6}"  # единица со слэшем: г/л, Hr/Mn, 10^9/л
+    r"|%|\*)$"
+)
+
+
+def _looks_like_cell(line: str) -> bool:
+    """Ячейка таблицы, которую OCR вынес на отдельную строку: число, единица или диапазон."""
+    tokens = line.split()
+    return bool(tokens) and all(_CELL_TOKEN_RE.match(t) for t in tokens)
+
+
 def _match_biomarker_spec(name_part: str) -> BiomarkerSpec | None:
     cleaned = re.sub(r"\s+", " ", name_part.strip().lower()).strip(":-– ")
     best_spec: BiomarkerSpec | None = None
@@ -322,11 +350,18 @@ def parse_lab_biomarkers(scrubbed_text: str) -> list[ParsedBiomarker]:
 
     # Поддержка многострочных таблиц PDF (Инвитро / Гемотест часто разбивают ячейки на отдельные строки)
     raw_lines = [ln.strip() for ln in scrubbed_text.splitlines() if ln.strip()]
-    merged_lines = list(raw_lines)
-    for idx in range(len(raw_lines) - 1):
-        # Если строка — только название показателя без цифр, пробуем склеить со следующей строкой
-        if not re.search(r"\d", raw_lines[idx]) and re.search(r"\d", raw_lines[idx + 1]):
-            merged_lines.append(f"{raw_lines[idx]} {raw_lines[idx + 1]}")
+    merged_lines: list[str] = []
+    for idx, line in enumerate(raw_lines):
+        # Скан/фото: OCR разносит ячейки строки таблицы (название, значение, единица,
+        # референс) по отдельным строкам. Склеиваем их обратно, чтобы не потерять норму.
+        if not re.search(r"\d", line) and idx + 1 < len(raw_lines) and re.search(r"\d", raw_lines[idx + 1]):
+            parts = [line]
+            for nxt in raw_lines[idx + 1 : idx + 5]:
+                if not _looks_like_cell(nxt):
+                    break
+                parts.append(nxt)
+            merged_lines.append(" ".join(parts))
+        merged_lines.append(line)
 
     for line in merged_lines:
         if any(skip in line.lower() for skip in ("год рождения", "дата взятия", "дата выдачи", "телефон", "страница")):
@@ -360,11 +395,7 @@ def parse_lab_biomarkers(scrubbed_text: str) -> list[ParsedBiomarker]:
             needs_conf = True
 
         # Определяем флаг отклонения относительно референса бланка (в оригинальных единицах бланка!)
-        status_flag = "normal"
-        if ref_low is not None and raw_val < ref_low:
-            status_flag = "low"
-        elif ref_high is not None and raw_val > ref_high:
-            status_flag = "high"
+        status_flag = status_for_value(raw_val, ref_low, ref_high)
 
         # Если референс также конвертируется в канонические единицы (при совпадении масштаба или пересчёте)
         mult = norm_val / raw_val if raw_val != 0 else 1.0
@@ -421,21 +452,27 @@ def build_patient_snapshot(account: Any, biomarkers: list[Any], documents: list[
     for code, series in by_code.items():
         latest = series[-1]
         history_str = " -> ".join(f"{item.normalized_value} ({item.observed_date})" for item in series[-4:])
+        # Норма: из самого бланка, иначе из последнего бланка того же показателя, где она есть
+        with_ref = [x for x in series if x.ref_low is not None or x.ref_high is not None]
+        ref_src = latest if (latest.ref_low is not None or latest.ref_high is not None) else (
+            with_ref[-1] if with_ref else None
+        )
+        ref_low = ref_src.ref_low if ref_src else None
+        ref_high = ref_src.ref_high if ref_src else None
+        status = status_for_value(latest.normalized_value, ref_low, ref_high)
         entry = {
             "code": code,
             "name": latest.display_name,
             "latest_value": latest.normalized_value,
             "unit": latest.normalized_unit,
-            "status": latest.status_flag,
+            "status": status,
             "ref_range": (
-                f"{latest.ref_low}-{latest.ref_high}"
-                if latest.ref_low is not None and latest.ref_high is not None
-                else None
+                f"{ref_low}-{ref_high}" if ref_low is not None and ref_high is not None else None
             ),
             "trend": history_str,
         }
         latest_biomarkers.append(entry)
-        if latest.status_flag != "normal":
+        if status in ABNORMAL_STATUSES:
             abnormal_trends.append(entry)
 
     recent_docs_notes = [
