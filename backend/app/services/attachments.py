@@ -20,6 +20,7 @@ import pymupdf as fitz
 
 import re
 
+from app.core.config import is_local_dev
 from app.services.ocr import ocr_available, ocr_image_bytes
 from app.services.pii_scrubber import scrub_pdf_bytes_in_memory, scrub_text_pii
 
@@ -132,6 +133,12 @@ def prepare_attachment(filename: str, content_type: str | None, raw: bytes) -> d
     # Имя файла не показываем и не отправляем моделям: в нём бывает фамилия («Иванова_анализы.pdf»)
 
     if kind == "image":
+        if not ocr_available() and not is_local_dev():
+            # Без OCR не отличить фото сыпи от фото бланка с ФИО: картинку моделям не отправляем
+            raise AttachmentError(
+                "Фото сейчас нельзя приложить: на сервере не работает распознавание текста. "
+                "Опишите словами, что на снимке, или приложите PDF."
+            )
         img = sanitize_image_bytes(raw)
         # Фото документа: на нём ФИО и дата рождения, а с картинки их не вырезать.
         # Поэтому моделям уходит только распознанный и очищенный текст, без самой картинки.
