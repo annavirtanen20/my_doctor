@@ -47,15 +47,29 @@ export interface BiomarkerItem {
 export interface MedicalDoc {
   id: string;
   title: string;
-  doc_type: string;
+  /** lab_report — анализы; imaging_text — УЗИ, МРТ, КТ, ЭКГ…; discharge — выписка, консультация */
+  doc_type: "lab_report" | "imaging_text" | "discharge" | string;
   lab_name: string | null;
   doc_date: string;
+  /** «УЗИ», «МРТ», «ЭКГ»… для протоколов исследований */
+  study_label?: string | null;
   scrubbed_text_preview: string;
   clinical_summary: string | null;
   pii_redacted_count: number;
   pii_redacted_types: string[];
   user_verified: boolean;
   biomarkers: BiomarkerItem[];
+}
+
+/** Подпись типа документа для карточки */
+export function docKindLabel(doc: MedicalDoc): string {
+  if (doc.doc_type === "imaging_text") return doc.study_label || "Исследование";
+  if (doc.doc_type === "discharge") return "Выписка / заключение врача";
+  return "Анализы";
+}
+
+export function isConclusionDoc(doc: MedicalDoc): boolean {
+  return doc.doc_type === "imaging_text" || doc.doc_type === "discharge";
 }
 
 export interface TrendSeries {

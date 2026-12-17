@@ -43,6 +43,14 @@ from app.services.attachments import (
 )
 from app.services.clinical_knowledge import filter_meaningful_items
 from app.services.consilium import generate_interview_questions, run_blind_consilium
+from app.services.document_kind import (
+    DOC_TYPES,
+    IMAGING,
+    LAB_REPORT,
+    classify_document,
+    detect_study_label,
+    extract_conclusion,
+)
 from app.services.lab_parser import (
     build_patient_snapshot,
     compute_age_range,
@@ -117,6 +125,9 @@ def _doc_to_out(doc: MedicalDocument) -> DocumentOut:
         doc_type=doc.doc_type,
         lab_name=doc.lab_name,
         doc_date=doc.doc_date,
+        study_label=(
+            detect_study_label(doc.scrubbed_text, doc.title) if doc.doc_type == IMAGING else None
+        ),
         scrubbed_text_preview=doc.scrubbed_text[:1200],
         clinical_summary=doc.clinical_summary,
         pii_redacted_count=doc.pii_redacted_count,
@@ -250,6 +261,20 @@ def _ingest_scrubbed_document(
     lab_name = detect_lab_name(scrub_text)
     parsed_bios = parse_lab_biomarkers(scrub_text)
 
+    if doc_type not in DOC_TYPES:
+        doc_type = classify_document(scrub_text, title, biomarkers_found=len(parsed_bios))
+
+    if doc_type == LAB_REPORT:
+        summary = (
+            f"Извлечено показателей: {len(parsed_bios)}"
+            if parsed_bios
+            else scrub_text[:240].replace("\n", " ").strip()
+        )
+    else:
+        # УЗИ, МРТ, выписки: храним заключение врача, показатели не выделяем
+        parsed_bios = []
+        summary = extract_conclusion(scrub_text)
+
     doc = MedicalDocument(
         account_id=account.id,
         title=title,
@@ -257,11 +282,7 @@ def _ingest_scrubbed_document(
         lab_name=lab_name,
         doc_date=doc_date,
         scrubbed_text=scrub_text,
-        clinical_summary=(
-            f"Извлечено показателей: {len(parsed_bios)}"
-            if parsed_bios
-            else scrub_text[:240].replace("\n", " ").strip()
-        ),
+        clinical_summary=summary,
         pii_redacted_count=redacted_count,
         pii_redacted_types=redacted_types,
         user_verified=all(not b.needs_confirmation for b in parsed_bios) if parsed_bios else True,
@@ -321,7 +342,7 @@ def ingest_text_document(
 @router.post("/documents/upload", response_model=DocumentOut)
 async def upload_document_file(
     account_id: str | None = Form(None),
-    doc_type: str = Form("lab_report"),
+    doc_type: str = Form("auto"),
     doc_date: str | None = Form(None),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),

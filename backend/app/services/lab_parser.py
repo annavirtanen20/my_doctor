@@ -443,11 +443,11 @@ def build_patient_snapshot(account: Any, biomarkers: list[Any], documents: list[
             "date": d.doc_date,
             "type": d.doc_type,
             "title": d.title,
-            "summary": (d.clinical_summary or d.scrubbed_text[:280]).strip(),
+            "summary": (d.clinical_summary or d.scrubbed_text[:280]).strip()[:600],
         }
-        for d in sorted(documents, key=lambda x: x.doc_date, reverse=True)[:5]
+        for d in sorted(documents, key=lambda x: x.doc_date, reverse=True)
         if d.doc_type != "lab_report" or not d.biomarkers
-    ]
+    ][:5]
 
     return {
         "sex": account.sex or "unknown",

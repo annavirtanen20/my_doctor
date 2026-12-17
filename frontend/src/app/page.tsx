@@ -5,6 +5,8 @@ import {
   APP_NAME,
   apiErrorMessage,
   apiFetch,
+  docKindLabel,
+  isConclusionDoc,
   MedicalDoc,
   MedicationItem,
   ProfileData,
@@ -47,6 +49,14 @@ const DEMO_INVITRO_TEXT = `ООО "ИНВИТРО"
 Глюкоза: 4.9 ммоль/л (референс 4.1 - 5.9)`;
 
 type TabKey = "help" | "records" | "doctor" | "profile";
+
+function ingestResultText(doc: MedicalDoc): string {
+  const hidden = `Личные данные удалены (${doc.pii_redacted_count})`;
+  if (isConclusionDoc(doc)) {
+    return `Распознали как «${docKindLabel(doc)}», сохранили заключение врача. ${hidden}.`;
+  }
+  return `${hidden}, распознано показателей: ${doc.biomarkers.length}.`;
+}
 
 export default function HomePage() {
   const [accountId, setAccountId] = useState<string>("");
@@ -221,16 +231,13 @@ export default function HomePage() {
     try {
       const fd = new FormData();
       fd.append("account_id", accountId);
-      fd.append("doc_type", "lab_report");
+      fd.append("doc_type", "auto");
       fd.append("file", file);
       const doc = await apiFetch<MedicalDoc>("/documents/upload", {
         method: "POST",
         body: fd,
       });
-      showToast(
-        "ok",
-        `Бланк добавлен. Личные данные удалены (${doc.pii_redacted_count}), распознано показателей: ${doc.biomarkers.length}.`
-      );
+      showToast("ok", `Документ добавлен. ${ingestResultText(doc)}`);
       await refreshAll(accountId);
     } catch (err: any) {
       showToast(
@@ -265,16 +272,13 @@ export default function HomePage() {
         body: JSON.stringify({
           account_id: accountId,
           title: titleLabel,
-          doc_type: "lab_report",
+          doc_type: "auto",
           raw_text: textToLoad,
         }),
       });
       setRawPasteText("");
       setShowPasteBox(false);
-      showToast(
-        "ok",
-        `Готово. Личные данные удалены (${doc.pii_redacted_count}), распознано показателей: ${doc.biomarkers.length}.`
-      );
+      showToast("ok", `Готово. ${ingestResultText(doc)}`);
       await refreshAll(accountId);
     } catch (err: any) {
       showToast("err", "Не получилось распознать текст. Попробуйте вставить его ещё раз.");
@@ -554,10 +558,10 @@ export default function HomePage() {
                   </div>
                   <div>
                     <h2 className="text-lg font-bold text-slate-900">
-                      Добавьте анализы
+                      Добавьте анализы и обследования
                     </h2>
                     <p className="text-sm text-slate-600 mt-1 max-w-xl">
-                      PDF-бланк из Инвитро, Гемотеста, Хеликса, KDL, выписка врача или фото бумажного бланка. Ваши ФИО, телефон и адрес мы удаляем ещё до сохранения. Анализы помогают точнее разобрать самочувствие.
+                      PDF-бланк из Инвитро, Гемотеста, Хеликса, KDL, протокол УЗИ, МРТ или КТ, выписка врача или фото бумажного документа. Из анализов берём показатели, из обследований и выписок — заключение врача. Ваши ФИО, телефон и адрес мы удаляем ещё до сохранения.
                     </p>
                   </div>
                 </div>
@@ -688,10 +692,10 @@ export default function HomePage() {
               {documents.length === 0 ? (
                 <div className="text-center py-8 px-4 rounded-2xl bg-slate-50 border border-slate-100">
                   <p className="text-sm font-medium text-slate-700">
-                    Анализов пока нет
+                    Документов пока нет
                   </p>
                   <p className="text-xs text-slate-500 mt-1">
-                    Загрузите PDF из лаборатории или посмотрите, как это работает, на примере бланка.
+                    Загрузите PDF из лаборатории, протокол УЗИ или выписку, или посмотрите, как это работает, на примере бланка.
                   </p>
                 </div>
               ) : (
@@ -703,6 +707,15 @@ export default function HomePage() {
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`text-xs px-2.5 py-0.5 rounded-full font-semibold border ${
+                              isConclusionDoc(doc)
+                                ? "bg-sky-50 text-sky-800 border-sky-200"
+                                : "bg-teal-50 text-teal-800 border-teal-200"
+                            }`}
+                          >
+                            {docKindLabel(doc)}
+                          </span>
                           <span className="font-semibold text-slate-900 text-sm">
                             {doc.title}
                           </span>
@@ -718,6 +731,12 @@ export default function HomePage() {
                           Личные данные скрыты
                         </span>
                       </div>
+
+                      {isConclusionDoc(doc) && doc.clinical_summary && (
+                        <div className="mt-3 p-3.5 rounded-xl bg-white border border-slate-200 text-sm text-slate-800 whitespace-pre-line leading-relaxed">
+                          {doc.clinical_summary}
+                        </div>
+                      )}
 
                       {doc.biomarkers.some((b) => b.needs_confirmation) && (
                         <div className="mt-3 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-2">

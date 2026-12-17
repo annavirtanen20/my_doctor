@@ -68,6 +68,7 @@ class DocumentOut(BaseModel):
     doc_type: str
     lab_name: str | None
     doc_date: str
+    study_label: str | None = None  # «УЗИ», «МРТ», «ЭКГ»… для протоколов исследований
     scrubbed_text_preview: str
     clinical_summary: str | None
     pii_redacted_count: int
@@ -79,7 +80,8 @@ class DocumentOut(BaseModel):
 class TextDocumentIngestRequest(BaseModel):
     account_id: str | None = None  # устарело: аккаунт берётся из сессии
     title: str = "Бланк анализа / Выписка"
-    doc_type: Literal["lab_report", "discharge", "imaging_text"] = "lab_report"
+    # auto: тип определяется по тексту (анализ / исследование / выписка)
+    doc_type: Literal["auto", "lab_report", "discharge", "imaging_text"] = "auto"
     doc_date: str | None = None
     raw_text: str
 
