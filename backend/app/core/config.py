@@ -22,6 +22,12 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./medvault_local.db"
     redis_url: str = "redis://localhost:6379/0"
 
+    # Адреса, от которых доверяем заголовкам X-Forwarded-For / X-Real-IP (nginx, docker-сеть).
+    # От остальных клиентов заголовки игнорируются: иначе любой подставит чужой IP и обойдёт лимиты.
+    trusted_proxies: list[str] = ["127.0.0.1/32", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+    # Защита баланса OpenRouter: сколько разборов консилиума за сутки на весь сервис
+    consilium_daily_cap: int = 500
+
     # OpenRouter vendor-agnostic gateway
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"

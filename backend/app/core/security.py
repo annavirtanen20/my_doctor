@@ -1,28 +1,16 @@
 from __future__ import annotations
 
 import secrets
-import time
-from collections import defaultdict, deque
 
 from fastapi import Header, HTTPException, Request
 
+from app.core import rate_limit
+from app.core.client_ip import client_ip
 from app.core.config import settings
 
 ADMIN_TOKEN_MIN_LENGTH = 24
 _MAX_FAILURES = 5
 _WINDOW_SECONDS = 15 * 60
-_failures: dict[str, deque[float]] = defaultdict(deque)
-
-
-def _client_key(request: Request) -> str:
-    return request.client.host if request.client else "unknown"
-
-
-def _recent_failures(key: str, now: float) -> deque[float]:
-    attempts = _failures[key]
-    while attempts and now - attempts[0] > _WINDOW_SECONDS:
-        attempts.popleft()
-    return attempts
 
 
 def require_admin(
@@ -40,10 +28,9 @@ def require_admin(
             ),
         )
 
-    key = _client_key(request)
-    now = time.monotonic()
-    attempts = _recent_failures(key, now)
-    if len(attempts) >= _MAX_FAILURES:
+    # Счётчик в Redis по настоящему IP клиента (за nginx), а не по адресу прокси
+    key = f"admin_fail:{client_ip(request)}"
+    if rate_limit.current(key, _WINDOW_SECONDS) >= _MAX_FAILURES:
         raise HTTPException(
             status_code=429,
             detail="Слишком много неверных попыток. Попробуйте через 15 минут.",
@@ -51,12 +38,12 @@ def require_admin(
 
     provided = (x_admin_token or "").strip()
     if not provided or not secrets.compare_digest(provided.encode(), expected.encode()):
-        attempts.append(now)
+        rate_limit.incr(key, _WINDOW_SECONDS)
         raise HTTPException(status_code=401, detail="Неверный пароль администратора.")
 
-    attempts.clear()
+    rate_limit.clear(key)
 
 
 def reset_admin_failures() -> None:
     """Для автотестов."""
-    _failures.clear()
+    rate_limit.reset_for_tests()

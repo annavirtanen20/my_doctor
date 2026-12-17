@@ -8,7 +8,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.core import rate_limit
 from app.core.auth import get_current_session, get_optional_session
+from app.core.client_ip import client_ip
 from app.db.database import get_db
 from app.db.models import Account, AuthIdentity, AuthSession, OAuthState
 from app.services import messaging, oauth_providers
@@ -66,12 +68,6 @@ class OAuthFinishRequest(BaseModel):
     device_id: str | None = Field(default=None, max_length=256)
 
 
-def _client_ip(request: Request) -> str:
-    # За обратным прокси (nginx) берём первый адрес из X-Forwarded-For
-    fwd = request.headers.get("x-forwarded-for", "")
-    if fwd:
-        return fwd.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
 
 
 def _me(account: Account, session: AuthSession, token: str | None = None) -> dict[str, Any]:
@@ -110,7 +106,10 @@ def list_providers() -> dict[str, Any]:
 
 
 @router.post("/anonymous")
-def create_anonymous_session(payload: AnonymousRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+def create_anonymous_session(
+    payload: AnonymousRequest, request: Request, db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    rate_limit.enforce("anonymous", request)
     account, issued = start_anonymous(db, payload.legacy_account_id)
     return _me(account, issued.row, issued.token)
 
@@ -181,7 +180,7 @@ def otp_start(
     if not configured and not messaging.dev_mode():
         raise HTTPException(status_code=503, detail="Этот способ входа пока не подключён.")
 
-    challenge, code = create_challenge(db, payload.channel, target, _client_ip(request), payload.mode, hint)
+    challenge, code = create_challenge(db, payload.channel, target, client_ip(request), payload.mode, hint)
     out: dict[str, Any] = {
         "challenge_id": challenge.id,
         "hint": hint,

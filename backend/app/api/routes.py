@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import secrets
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from sqlalchemy.orm import Session
 
+from app.core import rate_limit
 from app.core.auth import ensure_owner, get_current_account
 from app.core.config import mask_api_key, save_runtime_llm_config, settings
 from app.core.security import require_admin
@@ -43,6 +45,7 @@ from app.services.attachments import (
 )
 from app.services.clinical_knowledge import filter_meaningful_items
 from app.services.consilium import generate_interview_questions, run_blind_consilium
+from app.services.red_flags import check_red_flags
 from app.services.document_kind import (
     DOC_TYPES,
     auto_title,
@@ -341,10 +344,12 @@ def _ingest_scrubbed_document(
 @router.post("/documents/ingest-text", response_model=DocumentOut)
 def ingest_text_document(
     payload: TextDocumentIngestRequest,
+    request: Request,
     db: Session = Depends(get_db),
     account: Account = Depends(get_current_account),
 ) -> DocumentOut:
     ensure_owner(payload.account_id, account)
+    rate_limit.enforce("upload", request, account.id)
 
     scrub = scrub_text_pii(payload.raw_text)
     doc = _ingest_scrubbed_document(
@@ -363,6 +368,7 @@ def ingest_text_document(
 
 @router.post("/documents/upload", response_model=DocumentOut)
 async def upload_document_file(
+    request: Request,
     account_id: str | None = Form(None),
     doc_type: str = Form("auto"),
     doc_date: str | None = Form(None),
@@ -371,6 +377,7 @@ async def upload_document_file(
     account: Account = Depends(get_current_account),
 ) -> DocumentOut:
     ensure_owner(account_id, account)
+    rate_limit.enforce("upload", request, account.id)
 
     raw_bytes = await file.read()
     if len(raw_bytes) > 15 * 1024 * 1024:
@@ -382,7 +389,8 @@ async def upload_document_file(
     ctype = (file.content_type or "").lower()
     if filename.lower().endswith(".pdf") or "pdf" in ctype:
         try:
-            _clean_pdf_bytes, scrub = scrub_pdf_bytes_in_memory(raw_bytes)
+            # OCR и разбор PDF занимают секунды: в отдельном потоке, чтобы сервер отвечал остальным
+            _clean_pdf_bytes, scrub = await asyncio.to_thread(scrub_pdf_bytes_in_memory, raw_bytes)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Не удалось прочитать PDF-файл: {exc}") from exc
     elif ctype.startswith("image/") or filename.lower().endswith(IMAGE_EXTENSIONS):
@@ -392,7 +400,7 @@ async def upload_document_file(
                 status_code=400,
                 detail="Распознавание фото на этом сервере не настроено. Загрузите PDF или вставьте текст.",
             )
-        scrub = scrub_image_document_in_memory(raw_bytes)
+        scrub = await asyncio.to_thread(scrub_image_document_in_memory, raw_bytes)
     else:
         try:
             decoded_text = raw_bytes.decode("utf-8", errors="replace")
@@ -628,6 +636,7 @@ def revoke_doctor_share_link(
 
 @router.post("/consilium/attachments")
 async def prepare_consilium_attachment(
+    request: Request,
     file: UploadFile = File(...),
     account: Account = Depends(get_current_account),
 ) -> dict[str, Any]:
@@ -635,9 +644,11 @@ async def prepare_consilium_attachment(
     Обезличивает одно вложение к жалобе и возвращает его клиенту. Ничего не сохраняет:
     фото перекодируется без EXIF/геометок, из PDF и TXT остаётся только текст после PII-фильтра.
     """
+    rate_limit.enforce("upload", request, account.id)
     raw = await file.read()
     try:
-        return prepare_attachment(file.filename or "", file.content_type, raw)
+        # OCR фото и PDF в отдельном потоке: главный цикл сервера не блокируется
+        return await asyncio.to_thread(prepare_attachment, file.filename or "", file.content_type, raw)
     except AttachmentError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -673,9 +684,13 @@ def _split_attachments(
 @router.post("/consilium/interview", response_model=InterviewResponse)
 async def consilium_interview(
     payload: InterviewRequest,
+    request: Request,
     account: Account = Depends(get_current_account),
 ) -> InterviewResponse:
     ensure_owner(payload.account_id, account)
+    # Экран скорой не ограничиваем: он не обращается к моделям
+    if not check_red_flags(payload.complaints):
+        rate_limit.enforce("interview", request, account.id)
     snapshot = account.snapshot_json or {}
     documents, images = _split_attachments(payload.attachments)
     res = await generate_interview_questions(
@@ -687,10 +702,15 @@ async def consilium_interview(
 @router.post("/consilium/run")
 async def consilium_execute(
     payload: ConsiliumRunRequest,
+    request: Request,
     db: Session = Depends(get_db),
     account: Account = Depends(get_current_account),
 ) -> dict[str, Any]:
     ensure_owner(payload.account_id, account)
+    # Экран скорой не ограничиваем: при красном флаге модели не вызываются (те же слова, что в run_blind_consilium)
+    answers = "\n".join(str(v).strip() for v in payload.clarifications.values() if str(v).strip())
+    if not check_red_flags(f"{payload.complaints}\n{answers}".strip()):
+        rate_limit.enforce("consilium_run", request, account.id)
     if not account.snapshot_json:
         account = _refresh_account_snapshot(db, account)
 
