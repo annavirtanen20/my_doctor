@@ -18,8 +18,28 @@ from dataclasses import dataclass
 
 import pymupdf as fitz
 
-from app.services.ocr import ocr_available
+import re
+
+from app.services.ocr import ocr_available, ocr_image_bytes
 from app.services.pii_scrubber import scrub_pdf_bytes_in_memory, scrub_text_pii
+
+# Фото считается снимком документа, если OCR нашёл в нём столько слов (от 3 букв).
+# На фото сыпи или горла OCR находит 0–3 «слова» мусора, на бланке — десятки.
+DOCUMENT_PHOTO_MIN_WORDS = 12
+_WORD_RE = re.compile(r"[А-Яа-яЁёA-Za-z]{3,}")
+
+
+def _photo_document_text(raw: bytes) -> str | None:
+    """Если на фото документ (бланк, выписка, рецепт), возвращает его текст; иначе None."""
+    if not ocr_available():
+        return None
+    try:
+        text = ocr_image_bytes(raw)
+    except Exception:
+        return None
+    if len(_WORD_RE.findall(text)) < DOCUMENT_PHOTO_MIN_WORDS:
+        return None
+    return text
 
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 MAX_IMAGE_SIDE = 1600
@@ -109,13 +129,28 @@ def prepare_attachment(filename: str, content_type: str | None, raw: bytes) -> d
         raise AttachmentError("Файл пустой")
 
     kind = detect_kind(filename, content_type)
-    safe_name = scrub_text_pii(filename or "Файл").scrubbed_text[:120]
+    # Имя файла не показываем и не отправляем моделям: в нём бывает фамилия («Иванова_анализы.pdf»)
 
     if kind == "image":
         img = sanitize_image_bytes(raw)
+        # Фото документа: на нём ФИО и дата рождения, а с картинки их не вырезать.
+        # Поэтому моделям уходит только распознанный и очищенный текст, без самой картинки.
+        doc_text = _photo_document_text(base64.b64decode(img.data_base64))
+        if doc_text is not None:
+            scrub = scrub_text_pii(doc_text)
+            text = scrub.scrubbed_text.strip()
+            return {
+                "kind": "document",
+                "name": "Фото документа (только текст)",
+                "text": text[:MAX_DOC_TEXT_CHARS],
+                "truncated": len(text) > MAX_DOC_TEXT_CHARS,
+                "pii_redacted_count": scrub.redacted_count,
+                "ocr_used": True,
+                "from_photo": True,
+            }
         return {
             "kind": "image",
-            "name": safe_name,
+            "name": "Фото",
             "mime": "image/jpeg",
             "data_base64": img.data_base64,
             "width": img.width,
@@ -139,7 +174,7 @@ def prepare_attachment(filename: str, content_type: str | None, raw: bytes) -> d
         )
     return {
         "kind": "document",
-        "name": safe_name,
+        "name": "PDF-документ" if kind == "pdf" else "Текстовый файл",
         "text": text[:MAX_DOC_TEXT_CHARS],
         "truncated": len(text) > MAX_DOC_TEXT_CHARS,
         "pii_redacted_count": scrub.redacted_count,

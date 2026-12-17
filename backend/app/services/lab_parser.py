@@ -480,6 +480,8 @@ def build_patient_snapshot(account: Any, biomarkers: list[Any], documents: list[
     Формирует сжатый клинический срез пациента (Patient State Snapshot < 1500 токенов),
     чтобы ИИ-консилиум видел всю историю в динамике без пересылки десятков сырых PDF.
     """
+    from app.services.document_kind import auto_title, looks_like_filename
+
     by_code: dict[str, list[Any]] = {}
     for b in sorted(biomarkers, key=lambda x: x.observed_date):
         by_code.setdefault(b.canonical_code, []).append(b)
@@ -517,7 +519,11 @@ def build_patient_snapshot(account: Any, biomarkers: list[Any], documents: list[
         {
             "date": d.doc_date,
             "type": d.doc_type,
-            "title": d.title,
+            "title": (
+                auto_title(d.doc_type, [b.display_name for b in d.biomarkers])
+                if looks_like_filename(d.title)
+                else d.title
+            ),
             "summary": (d.clinical_summary or d.scrubbed_text[:280]).strip()[:600],
         }
         for d in sorted(documents, key=lambda x: x.doc_date, reverse=True)

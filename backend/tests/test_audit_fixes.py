@@ -163,3 +163,67 @@ def test_complaint_with_name_is_stored_and_sent_without_it():
         exported = c.get(f"/api/v1/account/{c.get('/api/v1/auth/me', headers=h).json()['account_id']}/export", headers=h).json()
         complaints = exported["consilium_history"][0]["complaints"]
         assert "Соколова" not in complaints and "912" not in complaints
+
+
+def test_upload_title_is_not_the_filename():
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    text = "ИНВИТРО\nПациент: Соколова Мария Ивановна\nДата взятия: 10.12.2026\nТТГ 2,31 мкМЕ/мл 0,4-4,0\nФерритин 12,4 мкг/л 10-120\n"
+    with TestClient(app) as c:
+        token = c.post("/api/v1/auth/anonymous", json={}).json()["token"]
+        h = {"Authorization": f"Bearer {token}"}
+        r = c.post(
+            "/api/v1/documents/upload",
+            headers=h,
+            files={"file": ("Анализы_Соколова_М.txt", text.encode(), "text/plain")},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["title"] == "Анализы: ТТГ, Ферритин"
+
+
+def test_auto_title_for_old_filename_titles():
+    from app.services.document_kind import auto_title, looks_like_filename
+
+    assert looks_like_filename("Анализы_Соколова_М.pdf")
+    assert not looks_like_filename("Анализы: ТТГ")
+    assert auto_title("discharge") == "Выписка"
+    assert auto_title("imaging_text", study_label="УЗИ") == "УЗИ"
+
+
+def test_attachment_names_do_not_reach_models():
+    from app.api.routes import _split_attachments
+    from app.schemas.api import ConsiliumAttachment
+
+    docs, _ = _split_attachments([ConsiliumAttachment(kind="document", name="Иванова_выписка.pdf", text="Диагноз: ОРВИ")])
+    assert docs == [{"name": "Документ 1", "text": "Диагноз: ОРВИ"}]
+
+
+def test_photo_of_document_goes_as_text_not_image():
+    import pathlib
+
+    import pytest
+
+    from app.services.attachments import prepare_attachment
+    from app.services.ocr import ocr_available
+
+    if not ocr_available():
+        pytest.skip("Tesseract есть только в Docker-образе")
+    raw = (pathlib.Path(__file__).parent / "fixtures" / "lab_form_photo.png").read_bytes()
+    res = prepare_attachment("IMG_0001.png", "image/png", raw)
+    assert res["kind"] == "document"
+    assert "data_base64" not in res
+    assert "Соколова" not in res["text"]
+    assert "Ферритин" in res["text"]
+
+
+def test_photo_without_text_stays_image():
+    import pymupdf as fitz
+
+    from app.services.attachments import prepare_attachment
+
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 400, 300), False)
+    pix.set_rect(pix.irect, (200, 80, 80))
+    res = prepare_attachment("rash.png", "image/png", pix.tobytes("png"))
+    assert res["kind"] == "image" and res["name"] == "Фото"

@@ -45,6 +45,8 @@ from app.services.clinical_knowledge import filter_meaningful_items
 from app.services.consilium import generate_interview_questions, run_blind_consilium
 from app.services.document_kind import (
     DOC_TYPES,
+    auto_title,
+    looks_like_filename,
     IMAGING,
     LAB_REPORT,
     classify_document,
@@ -121,15 +123,18 @@ def _doc_to_out(doc: MedicalDocument) -> DocumentOut:
         )
         for b in doc.biomarkers
     ]
+    study_label = detect_study_label(doc.scrubbed_text, doc.title) if doc.doc_type == IMAGING else None
+    title = doc.title
+    if looks_like_filename(title):
+        # Старые документы: заголовок был именем файла (в нём бывает фамилия)
+        title = auto_title(doc.doc_type, [b.display_name for b in doc.biomarkers], study_label)
     return DocumentOut(
         id=doc.id,
-        title=doc.title,
+        title=title,
         doc_type=doc.doc_type,
         lab_name=doc.lab_name,
         doc_date=doc.doc_date,
-        study_label=(
-            detect_study_label(doc.scrubbed_text, doc.title) if doc.doc_type == IMAGING else None
-        ),
+        study_label=study_label,
         scrubbed_text_preview=doc.scrubbed_text[:1200],
         clinical_summary=doc.clinical_summary,
         pii_redacted_count=doc.pii_redacted_count,
@@ -256,6 +261,7 @@ def _ingest_scrubbed_document(
     redacted_types: list[str],
     detected_birth_year: int | None,
     explicit_date: str | None = None,
+    keep_title: bool = True,
 ) -> MedicalDocument:
     if account.birth_year is None and detected_birth_year is not None:
         account.birth_year = detected_birth_year
@@ -265,6 +271,7 @@ def _ingest_scrubbed_document(
     parsed_bios = parse_lab_biomarkers(scrub_text)
 
     if doc_type not in DOC_TYPES:
+        # Имя файла помогает понять тип («УЗИ_щитовидки.pdf»), но заголовком не становится
         doc_type = classify_document(scrub_text, title, biomarkers_found=len(parsed_bios))
 
     if doc_type == LAB_REPORT:
@@ -278,9 +285,21 @@ def _ingest_scrubbed_document(
         parsed_bios = []
         summary = extract_conclusion(scrub_text)
 
+    if (
+        not keep_title
+        or looks_like_filename(title)
+        or not title.strip()
+        or title.strip() == "Бланк анализа / Выписка"
+    ):
+        title = auto_title(
+            doc_type,
+            [b.display_name for b in parsed_bios],
+            detect_study_label(scrub_text, title) if doc_type == IMAGING else None,
+        )
+
     doc = MedicalDocument(
         account_id=account.id,
-        title=title,
+        title=title[:200],
         doc_type=doc_type,
         lab_name=lab_name,
         doc_date=doc_date,
@@ -397,6 +416,7 @@ async def upload_document_file(
         redacted_types=scrub.redacted_types,
         detected_birth_year=scrub.detected_birth_year,
         explicit_date=doc_date,
+        keep_title=False,
     )
     return _doc_to_out(doc)
 
@@ -629,7 +649,8 @@ def _split_attachments(
     documents: list[dict[str, str]] = []
     images: list[str] = []
     for item in items:
-        name = scrub_text_pii(item.name or "").scrubbed_text[:120]
+        # Имя файла моделям не нужно и может содержать фамилию
+        name = f"Документ {len(documents) + 1}"
         if item.kind == "image":
             if not item.data_base64:
                 continue

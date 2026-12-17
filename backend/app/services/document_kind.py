@@ -147,3 +147,30 @@ def extract_conclusion(text: str, max_chars: int = MAX_CONCLUSION_CHARS) -> str:
     if len(result) > max_chars:
         result = result[:max_chars].rsplit(" ", 1)[0].rstrip(",;:") + "…"
     return result
+
+
+_FILENAME_RE = re.compile(r"\.(?:pdf|png|jpe?g|webp|gif|bmp|heic|heif|txt)\s*$", re.IGNORECASE)
+
+
+def looks_like_filename(title: str | None) -> bool:
+    return bool(title) and bool(_FILENAME_RE.search(title or ""))
+
+
+def auto_title(doc_type: str, biomarker_names: list[str] | None = None, study_label: str | None = None) -> str:
+    """
+    Заголовок карточки без имени файла: в имени часто фамилия («Анализы_Иванова.pdf»),
+    и фильтр ПДн её не ловит. «Анализы: ТТГ, Ферритин, Гемоглобин», «УЗИ», «Выписка».
+    """
+    if doc_type == DISCHARGE:
+        return "Выписка"
+    if doc_type == IMAGING:
+        return study_label or "Обследование"
+    short = []
+    for name in biomarker_names or []:
+        s = name.split(" (")[0].strip()
+        if s and s not in short:
+            short.append(s)
+    if not short:
+        return "Бланк анализа"
+    head = ", ".join(short[:3])
+    return f"Анализы: {head}" + (f" и ещё {len(short) - 3}" if len(short) > 3 else "")
