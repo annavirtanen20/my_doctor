@@ -74,16 +74,41 @@ export interface TrendSeries {
   }[];
 }
 
-export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+function sessionHeader(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  const token = window.localStorage.getItem("chtosomnoy_session_token");
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+export async function apiFetch<T>(
+  path: string,
+  init?: RequestInit,
+  retried = false
+): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers: {
       ...(init?.body instanceof FormData
         ? {}
         : { "Content-Type": "application/json" }),
+      ...sessionHeader(),
       ...(init?.headers || {}),
     },
   });
+  // Сессия истекла или вышли на другом устройстве: заводим новую и повторяем запрос один раз.
+  // Админка (/settings) и сами запросы входа (/auth) не повторяются.
+  if (
+    res.status === 401 &&
+    !retried &&
+    !path.startsWith("/settings") &&
+    !path.startsWith("/auth")
+  ) {
+    const { ensureSession } = await import("./auth");
+    window.localStorage.removeItem("chtosomnoy_session_token");
+    await ensureSession();
+    window.dispatchEvent(new Event("chtosomnoy:session-changed"));
+    return apiFetch<T>(path, init, true);
+  }
   if (!res.ok) {
     const errText = await res.text();
     throw new Error(errText || `HTTP ${res.status}`);

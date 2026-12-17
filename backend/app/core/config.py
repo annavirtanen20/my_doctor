@@ -39,6 +39,36 @@ class Settings(BaseSettings):
 
     cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
+    # === Вход пользователей (см. docs/AUTH-SETUP.md) ===
+    # Секрет для HMAC-хэшей идентификаторов (почта, телефон, id в Яндексе/VK).
+    # Храните ОТДЕЛЬНО от базы: без него хэши в базе бесполезны. Пусто — берётся SECRET_KEY.
+    auth_pepper: str = ""
+    session_ttl_days: int = 90
+    # Публичный адрес фронтенда: на него провайдеры вернут пользователя (/auth/callback/<provider>)
+    public_app_url: str = "http://localhost:3000"
+
+    yandex_client_id: str = ""
+    yandex_client_secret: str = ""
+    vk_client_id: str = ""
+    # Google выключен по умолчанию: с 07.07.2026 вход через иностранные сервисы
+    # для пользователей из РФ запрещён (ст. 8 149-ФЗ, штраф по ст. 13.55 КоАП).
+    google_login_enabled: bool = False
+    google_client_id: str = ""
+    google_client_secret: str = ""
+
+    # Почта (любой SMTP: Yandex Cloud Postbox, Unisender Go, Яндекс 360)
+    smtp_host: str = ""
+    smtp_port: int = 465
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_starttls: bool = False
+
+    # SMS (сейчас поддержан SMS.ru; пусто — вход по SMS выключен)
+    sms_provider: str = ""  # "smsru"
+    smsru_api_id: str = ""
+    sms_sender: str = ""
+
     model_config = SettingsConfigDict(
         env_file=("../.env", ".env"),
         env_file_encoding="utf-8",

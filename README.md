@@ -50,3 +50,7 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 .venv/bin/pytest -v
 ```
+
+## Вход пользователей
+
+Яндекс ID, VK ID, код по SMS и на почту; данные доступны только владельцу сессии. Что зарегистрировать у провайдеров, цены и требования закона: [docs/AUTH-SETUP.md](docs/AUTH-SETUP.md).

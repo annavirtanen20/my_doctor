@@ -28,6 +28,14 @@ def reset_db():
 client = TestClient(app)
 
 
+def new_user(legacy_account_id: str | None = None) -> tuple[dict[str, str], str]:
+    """Анонимная сессия устройства: заголовок Authorization и id аккаунта."""
+    r = client.post("/api/v1/auth/anonymous", json={"legacy_account_id": legacy_account_id})
+    assert r.status_code == 200, r.text
+    data = r.json()
+    return {"Authorization": f"Bearer {data['token']}"}, data["account_id"]
+
+
 def test_zero_pii_text_scrubber_removes_russian_fio_phone_and_order():
     raw = (
         "ООО ИНВИТРО\n"
@@ -147,11 +155,12 @@ def test_consilium_max_urgency_escalation_and_roszdravnadzor_post_filter():
 
 
 def test_end_to_end_api_flow_doctor_view_isolation_and_account_wipe():
-    acc_id = "test-anon-acc-001"
+    h, acc_id = new_user()
 
     # 1. Save profile with anticoagulant medication
     r_prof = client.post(
         "/api/v1/profile",
+        headers=h,
         json={
             "account_id": acc_id,
             "birth_year": 1985,
@@ -166,6 +175,7 @@ def test_end_to_end_api_flow_doctor_view_isolation_and_account_wipe():
     # 2. Ingest lab text with FIO
     r_doc = client.post(
         "/api/v1/documents/ingest-text",
+        headers=h,
         json={
             "account_id": acc_id,
             "title": "Анализ крови Иванова Анна Петровна",
@@ -181,6 +191,7 @@ def test_end_to_end_api_flow_doctor_view_isolation_and_account_wipe():
     # 3. Run Consilium (demo fallback without API key) and verify NSAID bleeding warning is injected
     r_cons = client.post(
         "/api/v1/consilium/run",
+        headers=h,
         json={
             "account_id": acc_id,
             "complaints": "Болит колено и слабость последние две недели",
@@ -204,6 +215,7 @@ def test_end_to_end_api_flow_doctor_view_isolation_and_account_wipe():
     # 4. Create Doctor View link and verify ZERO AI consilium opinions leak into Doctor View
     r_share = client.post(
         "/api/v1/doctor-share",
+        headers=h,
         json={"account_id": acc_id, "mode": "doctor_view", "ttl_minutes": 30},
     )
     assert r_share.status_code == 200
@@ -218,19 +230,22 @@ def test_end_to_end_api_flow_doctor_view_isolation_and_account_wipe():
     assert len(dv["all_latest_biomarkers"]) == 2
 
     # 5. Revoke link -> 404
-    client.delete(f"/api/v1/doctor-share/{token}")
+    client.delete(f"/api/v1/doctor-share/{token}", headers=h)
     assert client.get(f"/api/v1/doctor-share/{token}").status_code == 404
 
     # 6. Permanent account wipe -> 404
-    assert client.delete(f"/api/v1/account/{acc_id}").status_code == 200
-    assert client.get(f"/api/v1/profile/{acc_id}").status_code == 404
+    assert client.delete(f"/api/v1/account/{acc_id}", headers=h).status_code == 200
+    # аккаунт удалён вместе с сессиями: старый токен больше не работает
+    assert client.get(f"/api/v1/profile/{acc_id}", headers=h).status_code == 401
 
 
 def test_interviewer_does_not_repeat_already_stated_temperature_or_onset():
+    h, acc_id = new_user()
     r = client.post(
         "/api/v1/consilium/interview",
+        headers=h,
         json={
-            "account_id": "test-interview-001",
+            "account_id": acc_id,
             "complaints": (
                 "Утром почувствовал недомогание: головную боль, боль в суставах, сухость в носу. "
                 "Измерил температуру -37.5 Легкое першение в горле, несильный кашель."
@@ -249,8 +264,9 @@ def test_interviewer_does_not_repeat_already_stated_temperature_or_onset():
     # Проверяем, что текст вопроса с «боль в груди» при отрицательном ответе НЕ вызывает ложный Red Flag
     r_run = client.post(
         "/api/v1/consilium/run",
+        headers=h,
         json={
-            "account_id": "test-interview-001",
+            "account_id": acc_id,
             "complaints": (
                 "Утром почувствовал недомогание: головную боль, боль в суставах, сухость в носу. "
                 "Измерил температуру -37.5 Легкое першение в горле, несильный кашель."
@@ -340,9 +356,11 @@ def test_red_flag_payload_has_while_waiting_steps():
 
 
 def test_demo_consilium_returns_self_care_and_emergency_signs():
-    acc = client.post("/api/v1/profile", json={"birth_year": 1990, "sex": "female"}).json()["account_id"]
+    h, _ = new_user()
+    acc = client.post("/api/v1/profile", headers=h, json={"birth_year": 1990, "sex": "female"}).json()["account_id"]
     res = client.post(
         "/api/v1/consilium/run",
+        headers=h,
         json={"account_id": acc, "complaints": "Две недели устаю к обеду, мёрзнут руки", "clarifications": {}},
     )
     assert res.status_code == 200

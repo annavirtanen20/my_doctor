@@ -77,7 +77,7 @@ class DocumentOut(BaseModel):
 
 
 class TextDocumentIngestRequest(BaseModel):
-    account_id: str
+    account_id: str | None = None  # устарело: аккаунт берётся из сессии
     title: str = "Бланк анализа / Выписка"
     doc_type: Literal["lab_report", "discharge", "imaging_text"] = "lab_report"
     doc_date: str | None = None
@@ -95,7 +95,7 @@ class DocumentConfirmRequest(BaseModel):
 
 
 class DoctorShareCreateRequest(BaseModel):
-    account_id: str
+    account_id: str | None = None  # устарело: аккаунт берётся из сессии
     mode: Literal["doctor_view", "emergency_ice"] = "doctor_view"
     ttl_minutes: int = Field(default=60, ge=15, le=10080)
 
@@ -108,7 +108,7 @@ class DoctorShareOut(BaseModel):
 
 
 class InterviewRequest(BaseModel):
-    account_id: str
+    account_id: str | None = None  # устарело: аккаунт берётся из сессии
     complaints: str = Field(..., min_length=3)
 
 
@@ -119,7 +119,7 @@ class InterviewResponse(BaseModel):
 
 
 class ConsiliumRunRequest(BaseModel):
-    account_id: str
+    account_id: str | None = None  # устарело: аккаунт берётся из сессии
     complaints: str = Field(..., min_length=3)
     clarifications: dict[str, str] = Field(default_factory=dict)
 

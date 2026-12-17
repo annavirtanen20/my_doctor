@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.database import Base
@@ -57,6 +57,12 @@ class Account(Base):
         back_populates="account", cascade="all, delete-orphan"
     )
     consilium_sessions: Mapped[list[ConsiliumSession]] = relationship(
+        back_populates="account", cascade="all, delete-orphan"
+    )
+    auth_identities: Mapped[list[AuthIdentity]] = relationship(
+        back_populates="account", cascade="all, delete-orphan"
+    )
+    auth_sessions: Mapped[list[AuthSession]] = relationship(
         back_populates="account", cascade="all, delete-orphan"
     )
 
@@ -159,3 +165,75 @@ class ConsiliumSession(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     account: Mapped[Account] = relationship(back_populates="consilium_sessions")
+
+
+# ============================ Вход пользователей ============================
+# Zero-PII: ни почта, ни телефон, ни id во внешнем сервисе не хранятся в открытом виде.
+# В базе только HMAC-SHA256 с секретом AUTH_PEPPER, который лежит вне базы.
+
+
+class AuthIdentity(Base):
+    """Способ входа, привязанный к аккаунту: Яндекс ID, VK ID, Google, почта или телефон."""
+
+    __tablename__ = "auth_identities"
+    __table_args__ = (UniqueConstraint("provider", "subject_hash", name="uq_identity_provider_subject"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), index=True)
+    provider: Mapped[str] = mapped_column(String(16))  # yandex | vk | google | email | phone
+    subject_hash: Mapped[str] = mapped_column(String(64), index=True)
+    # Подсказка для интерфейса без ПДн: «•••• 34» для телефона, «a•••@ya.ru» не храним — только домен
+    hint: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_login_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    account: Mapped[Account] = relationship(back_populates="auth_identities")
+
+
+class AuthSession(Base):
+    """Сессия устройства. В базе хранится только SHA-256 от токена."""
+
+    __tablename__ = "auth_sessions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    account: Mapped[Account] = relationship(back_populates="auth_sessions")
+
+
+class AuthChallenge(Base):
+    """Одноразовый код, отправленный на почту или по SMS."""
+
+    __tablename__ = "auth_challenges"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    channel: Mapped[str] = mapped_column(String(16))  # email | phone
+    target_hash: Mapped[str] = mapped_column(String(64), index=True)
+    ip_hash: Mapped[str] = mapped_column(String(64), index=True)
+    code_hash: Mapped[str] = mapped_column(String(64))
+    hint: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    mode: Mapped[str] = mapped_column(String(8), default="login")  # login | link
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    consumed: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class OAuthState(Base):
+    """Состояние входа через Яндекс/VK/Google между уходом на сайт провайдера и возвратом."""
+
+    __tablename__ = "oauth_states"
+
+    state: Mapped[str] = mapped_column(String(64), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(16))
+    code_verifier: Mapped[str] = mapped_column(String(128))
+    # Сессия устройства, начавшего вход: защита от подброса чужого входа (login CSRF)
+    session_id: Mapped[str] = mapped_column(String(36), index=True)
+    mode: Mapped[str] = mapped_column(String(8), default="login")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

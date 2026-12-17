@@ -2,7 +2,6 @@
 
 import React, { useEffect, useState } from "react";
 import {
-  API_BASE,
   APP_NAME,
   apiFetch,
   MedicalDoc,
@@ -13,6 +12,9 @@ import {
 import { BiomarkerCard } from "@/components/BiomarkerCard";
 import { ConsiliumView } from "@/components/ConsiliumView";
 import { EmergencyScreen, RedFlagInfo } from "@/components/EmergencyScreen";
+import { LoginSheet } from "@/components/LoginSheet";
+import { AccountCard } from "@/components/AccountCard";
+import { Me, authPost, clearSession, ensureSession } from "@/lib/auth";
 import {
   AlertTriangleIcon,
   CheckCircleIcon,
@@ -47,6 +49,8 @@ type TabKey = "help" | "records" | "doctor" | "profile";
 
 export default function HomePage() {
   const [accountId, setAccountId] = useState<string>("");
+  const [me, setMe] = useState<Me | null>(null);
+  const [loginMode, setLoginMode] = useState<"login" | "link" | null>(null);
   const [activeTab, setActiveTab] = useState<TabKey>("help");
   const [emergency, setEmergency] = useState<RedFlagInfo | null>(null);
   const [emergencyOpen, setEmergencyOpen] = useState(false);
@@ -86,15 +90,99 @@ export default function HomePage() {
     setToast({ type, text });
   }
 
-  useEffect(() => {
-    let stored = window.localStorage.getItem("zeropii_account_id");
-    if (!stored) {
-      stored = crypto.randomUUID();
-      window.localStorage.setItem("zeropii_account_id", stored);
+  function resetLocalState() {
+    setDocuments([]);
+    setTrends([]);
+    setProfile(null);
+    setShareInfo(null);
+    setBirthYear("");
+    setSex("");
+    setBloodType("");
+    setHeightCm("");
+    setWeightKg("");
+    setChronicList([]);
+    setAllergyList([]);
+    setMedications([{ name: "", dosage: "", schedule: "" }]);
+  }
+
+  async function applySession(next: Me) {
+    const switched = next.account_id !== accountId;
+    setMe(next);
+    setAccountId(next.account_id);
+    if (switched) resetLocalState();
+    await refreshAll(next.account_id);
+  }
+
+  async function initSession() {
+    try {
+      const current = await ensureSession();
+      await applySession(current);
+    } catch {
+      // Backend might be starting up
     }
-    setAccountId(stored);
-    void refreshAll(stored);
+  }
+
+  useEffect(() => {
+    void initSession();
+    const notice = window.sessionStorage.getItem("chtosomnoy_login_notice");
+    if (notice) {
+      window.sessionStorage.removeItem("chtosomnoy_login_notice");
+      showToast("ok", notice);
+    }
+    const onChanged = () => void initSession();
+    window.addEventListener("chtosomnoy:session-changed", onChanged);
+    return () => window.removeEventListener("chtosomnoy:session-changed", onChanged);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  async function handleLoggedIn(next: Me) {
+    const wasLink = loginMode === "link";
+    setLoginMode(null);
+    await applySession(next);
+    showToast(
+      "ok",
+      wasLink
+        ? "Способ входа добавлен."
+        : next.merged_anonymous_data
+          ? "Вы вошли. Данные с этого устройства добавлены в ваш аккаунт."
+          : "Вы вошли. Теперь данные не потеряются при смене телефона."
+    );
+  }
+
+  async function handleLogout(everywhere: boolean) {
+    if (
+      !window.confirm(
+        everywhere
+          ? "Выйти на всех устройствах? Данные останутся в аккаунте, войти можно будет снова."
+          : "Выйти? Данные останутся в аккаунте, на этом устройстве их не будет видно до следующего входа."
+      )
+    )
+      return;
+    try {
+      await authPost(everywhere ? "/auth/logout-all" : "/auth/logout");
+    } catch {
+      // сессия уже недействительна — всё равно выходим локально
+    }
+    clearSession();
+    resetLocalState();
+    await initSession();
+    showToast("ok", "Вы вышли из аккаунта.");
+  }
+
+  async function handleExport() {
+    try {
+      const data = await apiFetch<unknown>(`/account/${accountId}/export`);
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `moi-dannye-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      showToast("err", "Не получилось выгрузить данные. Попробуйте ещё раз.");
+    }
+  }
 
   async function refreshAll(accId: string) {
     try {
@@ -298,16 +386,13 @@ export default function HomePage() {
     try {
       await apiFetch(`/account/${accountId}`, { method: "DELETE" });
     } catch {
-      // ignore
+      showToast("err", "Не получилось удалить данные. Попробуйте ещё раз.");
+      return;
     }
-    const fresh = crypto.randomUUID();
-    window.localStorage.setItem("zeropii_account_id", fresh);
-    setAccountId(fresh);
-    setDocuments([]);
-    setTrends([]);
-    setProfile(null);
-    setShareInfo(null);
-    showToast("ok", "Все ваши данные удалены.");
+    clearSession();
+    resetLocalState();
+    await initSession();
+    showToast("ok", "Все ваши данные и способы входа удалены.");
   }
 
   const abnormalCount = trends.filter(
@@ -349,7 +434,7 @@ export default function HomePage() {
         Перейти к содержимому
       </a>
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-slate-200 pt-[env(safe-area-inset-top)]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4">
           <button
             type="button"
             onClick={() => goToTab("help")}
@@ -359,7 +444,7 @@ export default function HomePage() {
             <span aria-hidden="true" className="w-9 h-9 rounded-xl bg-teal-700 text-white flex items-center justify-center text-xl font-extrabold">
               +
             </span>
-            <span className="text-lg font-extrabold tracking-tight text-slate-900">{APP_NAME}</span>
+            <span className="text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap">{APP_NAME}</span>
           </button>
 
           <nav aria-label="Разделы" className="hidden md:flex items-center gap-1">
@@ -378,15 +463,37 @@ export default function HomePage() {
             ))}
           </nav>
 
+          <div className="flex items-center gap-2">
+          {me?.is_anonymous ? (
+            <button
+              type="button"
+              onClick={() => setLoginMode("login")}
+              aria-label="Войти"
+              className="min-w-[44px] min-h-[44px] sm:px-3.5 rounded-full border border-slate-300 text-slate-800 text-base font-semibold hover:bg-slate-100 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+            >
+              <UserIcon className="w-5 h-5 sm:hidden" />
+              <span className="hidden sm:inline">Войти</span>
+            </button>
+          ) : me ? (
+            <button
+              type="button"
+              onClick={() => goToTab("profile")}
+              aria-label="Вы вошли. Открыть профиль"
+              className="hidden sm:inline-flex min-w-[44px] min-h-[44px] items-center justify-center rounded-full bg-teal-50 text-teal-800 hover:bg-teal-100"
+            >
+              <UserIcon className="w-5 h-5" />
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={() => openEmergency(null)}
             aria-label="Экстренная помощь: позвонить 103"
-            className="min-h-[44px] px-4 rounded-full bg-red-100 text-red-700 inline-flex items-center gap-2 text-base font-bold hover:bg-red-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+            className="min-h-[44px] px-3 sm:px-4 rounded-full bg-red-100 text-red-700 inline-flex whitespace-nowrap items-center gap-2 text-base font-bold hover:bg-red-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
           >
             <PhoneIcon className="w-5 h-5" />
             SOS 103
           </button>
+          </div>
         </div>
       </header>
 
@@ -652,6 +759,14 @@ export default function HomePage() {
 
         {/* TAB 2: STRUCTURED PROFILE & MEDICATION BUILDER */}
         {activeTab === "profile" && (
+          <div className="space-y-6">
+          <AccountCard
+            me={me}
+            onLogin={() => setLoginMode("login")}
+            onLink={() => setLoginMode("link")}
+            onLogout={handleLogout}
+            onChanged={(next) => setMe(next)}
+          />
           <form
             onSubmit={handleSaveProfile}
             className="bg-white border border-slate-200/90 rounded-3xl p-5 sm:p-7 shadow-sm space-y-6"
@@ -911,6 +1026,7 @@ export default function HomePage() {
               Сохранить профиль здоровья
             </button>
           </form>
+          </div>
         )}
 
         {/* МНЕ ПЛОХО: главный сценарий */}
@@ -1008,20 +1124,18 @@ export default function HomePage() {
                 </h3>
               </div>
               <p className="text-xs text-slate-600">
-                Ваш анонимный номер:{" "}
-                <code className="font-mono bg-slate-100 px-2 py-0.5 rounded text-slate-800">
-                  {accountId}
-                </code>
+                {me && !me.is_anonymous
+                  ? "Вы вошли: данные доступны на любом устройстве после входа."
+                  : "Вы не вошли: данные привязаны к этому браузеру. Войдите в профиле, чтобы их не потерять."}
               </p>
               <div className="flex flex-wrap gap-3">
-                <a
-                  href={`${API_BASE}/account/${accountId}/export`}
-                  target="_blank"
-                  rel="noreferrer"
+                <button
+                  type="button"
+                  onClick={handleExport}
                   className="px-4 py-2.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold hover:bg-slate-200"
                 >
                   Скачать все мои данные
-                </a>
+                </button>
                 <button
                   type="button"
                   onClick={handleDeleteEverything}
@@ -1062,6 +1176,13 @@ export default function HomePage() {
           })}
         </div>
       </nav>
+
+      <LoginSheet
+        open={loginMode !== null}
+        mode={loginMode ?? "login"}
+        onClose={() => setLoginMode(null)}
+        onDone={handleLoggedIn}
+      />
 
       {emergencyOpen && (
         <EmergencyScreen

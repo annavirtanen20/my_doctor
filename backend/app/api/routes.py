@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
+from app.core.auth import ensure_owner, get_current_account
 from app.core.config import mask_api_key, save_runtime_llm_config, settings
 from app.core.security import require_admin
 from app.db.database import get_db
@@ -171,16 +172,12 @@ def update_llm_settings(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.post("/profile", response_model=ProfileResponse)
-def upsert_profile(payload: ProfileUpsertRequest, db: Session = Depends(get_db)) -> ProfileResponse:
-    account: Account | None = None
-    if payload.account_id:
-        account = db.query(Account).filter(Account.id == payload.account_id).first()
-
-    if account is None:
-        account = Account()
-        if payload.account_id:
-            account.id = payload.account_id
-        db.add(account)
+def upsert_profile(
+    payload: ProfileUpsertRequest,
+    db: Session = Depends(get_db),
+    account: Account = Depends(get_current_account),
+) -> ProfileResponse:
+    ensure_owner(payload.account_id, account)
 
     if payload.birth_year is not None:
         account.birth_year = payload.birth_year
@@ -215,10 +212,8 @@ def upsert_profile(payload: ProfileUpsertRequest, db: Session = Depends(get_db))
 
 
 @router.get("/profile/{account_id}", response_model=ProfileResponse)
-def get_profile(account_id: str, db: Session = Depends(get_db)) -> ProfileResponse:
-    account = db.query(Account).filter(Account.id == account_id).first()
-    if not account:
-        raise HTTPException(status_code=404, detail="Профиль не найден")
+def get_profile(account_id: str, account: Account = Depends(get_current_account)) -> ProfileResponse:
+    ensure_owner(account_id, account)
     return _account_to_profile_response(account)
 
 
@@ -286,12 +281,12 @@ def _ingest_scrubbed_document(
 
 
 @router.post("/documents/ingest-text", response_model=DocumentOut)
-def ingest_text_document(payload: TextDocumentIngestRequest, db: Session = Depends(get_db)) -> DocumentOut:
-    account = db.query(Account).filter(Account.id == payload.account_id).first()
-    if not account:
-        account = Account(id=payload.account_id)
-        db.add(account)
-        db.commit()
+def ingest_text_document(
+    payload: TextDocumentIngestRequest,
+    db: Session = Depends(get_db),
+    account: Account = Depends(get_current_account),
+) -> DocumentOut:
+    ensure_owner(payload.account_id, account)
 
     scrub = scrub_text_pii(payload.raw_text)
     doc = _ingest_scrubbed_document(
@@ -310,17 +305,14 @@ def ingest_text_document(payload: TextDocumentIngestRequest, db: Session = Depen
 
 @router.post("/documents/upload", response_model=DocumentOut)
 async def upload_document_file(
-    account_id: str = Form(...),
+    account_id: str | None = Form(None),
     doc_type: str = Form("lab_report"),
     doc_date: str | None = Form(None),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
+    account: Account = Depends(get_current_account),
 ) -> DocumentOut:
-    account = db.query(Account).filter(Account.id == account_id).first()
-    if not account:
-        account = Account(id=account_id)
-        db.add(account)
-        db.commit()
+    ensure_owner(account_id, account)
 
     raw_bytes = await file.read()
     if len(raw_bytes) > 15 * 1024 * 1024:
@@ -356,7 +348,12 @@ async def upload_document_file(
 
 
 @router.get("/documents/{account_id}", response_model=list[DocumentOut])
-def list_documents(account_id: str, db: Session = Depends(get_db)) -> list[DocumentOut]:
+def list_documents(
+    account_id: str,
+    db: Session = Depends(get_db),
+    account: Account = Depends(get_current_account),
+) -> list[DocumentOut]:
+    ensure_owner(account_id, account)
     docs = (
         db.query(MedicalDocument)
         .filter(MedicalDocument.account_id == account_id)
@@ -371,8 +368,13 @@ def confirm_document_biomarkers(
     document_id: str,
     payload: DocumentConfirmRequest,
     db: Session = Depends(get_db),
+    account: Account = Depends(get_current_account),
 ) -> DocumentOut:
-    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id).first()
+    doc = (
+        db.query(MedicalDocument)
+        .filter(MedicalDocument.id == document_id, MedicalDocument.account_id == account.id)
+        .first()
+    )
     if not doc:
         raise HTTPException(status_code=404, detail="Документ не найден")
 
@@ -396,15 +398,18 @@ def confirm_document_biomarkers(
 
     doc.user_verified = all(not b.needs_confirmation for b in doc.biomarkers)
     db.commit()
-    account = db.query(Account).filter(Account.id == doc.account_id).first()
-    if account:
-        _refresh_account_snapshot(db, account)
+    _refresh_account_snapshot(db, account)
     db.refresh(doc)
     return _doc_to_out(doc)
 
 
 @router.get("/biomarkers/{account_id}/trends")
-def get_biomarker_trends(account_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def get_biomarker_trends(
+    account_id: str,
+    db: Session = Depends(get_db),
+    account: Account = Depends(get_current_account),
+) -> dict[str, Any]:
+    ensure_owner(account_id, account)
     bios = (
         db.query(BiomarkerObservation)
         .filter(BiomarkerObservation.account_id == account_id)
@@ -438,10 +443,12 @@ def get_biomarker_trends(account_id: str, db: Session = Depends(get_db)) -> dict
 
 
 @router.post("/doctor-share", response_model=DoctorShareOut)
-def create_doctor_share_link(payload: DoctorShareCreateRequest, db: Session = Depends(get_db)) -> DoctorShareOut:
-    account = db.query(Account).filter(Account.id == payload.account_id).first()
-    if not account:
-        raise HTTPException(status_code=404, detail="Профиль не найден")
+def create_doctor_share_link(
+    payload: DoctorShareCreateRequest,
+    db: Session = Depends(get_db),
+    account: Account = Depends(get_current_account),
+) -> DoctorShareOut:
+    ensure_owner(payload.account_id, account)
 
     token = secrets.token_urlsafe(24)
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=payload.ttl_minutes)
@@ -516,8 +523,16 @@ def read_doctor_view(token: str, db: Session = Depends(get_db)) -> dict[str, Any
 
 
 @router.delete("/doctor-share/{token}")
-def revoke_doctor_share_link(token: str, db: Session = Depends(get_db)) -> dict[str, Any]:
-    link = db.query(DoctorShareLink).filter(DoctorShareLink.token == token).first()
+def revoke_doctor_share_link(
+    token: str,
+    db: Session = Depends(get_db),
+    account: Account = Depends(get_current_account),
+) -> dict[str, Any]:
+    link = (
+        db.query(DoctorShareLink)
+        .filter(DoctorShareLink.token == token, DoctorShareLink.account_id == account.id)
+        .first()
+    )
     if not link:
         raise HTTPException(status_code=404, detail="Ссылка не найдена")
     link.revoked = True
@@ -526,20 +541,24 @@ def revoke_doctor_share_link(token: str, db: Session = Depends(get_db)) -> dict[
 
 
 @router.post("/consilium/interview", response_model=InterviewResponse)
-async def consilium_interview(payload: InterviewRequest, db: Session = Depends(get_db)) -> InterviewResponse:
-    account = db.query(Account).filter(Account.id == payload.account_id).first()
-    snapshot = account.snapshot_json if account and account.snapshot_json else {}
+async def consilium_interview(
+    payload: InterviewRequest,
+    account: Account = Depends(get_current_account),
+) -> InterviewResponse:
+    ensure_owner(payload.account_id, account)
+    snapshot = account.snapshot_json or {}
     res = await generate_interview_questions(payload.complaints, snapshot)
     return InterviewResponse(**res)
 
 
 @router.post("/consilium/run")
-async def consilium_execute(payload: ConsiliumRunRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
-    account = db.query(Account).filter(Account.id == payload.account_id).first()
-    if not account:
-        account = Account(id=payload.account_id)
-        db.add(account)
-        db.commit()
+async def consilium_execute(
+    payload: ConsiliumRunRequest,
+    db: Session = Depends(get_db),
+    account: Account = Depends(get_current_account),
+) -> dict[str, Any]:
+    ensure_owner(payload.account_id, account)
+    if not account.snapshot_json:
         account = _refresh_account_snapshot(db, account)
 
     snapshot = account.snapshot_json or {}
@@ -587,8 +606,13 @@ def submit_consilium_feedback(
     session_id: str,
     payload: FeedbackRequest,
     db: Session = Depends(get_db),
+    account: Account = Depends(get_current_account),
 ) -> dict[str, Any]:
-    row = db.query(ConsiliumSession).filter(ConsiliumSession.id == session_id).first()
+    row = (
+        db.query(ConsiliumSession)
+        .filter(ConsiliumSession.id == session_id, ConsiliumSession.account_id == account.id)
+        .first()
+    )
     if not row:
         raise HTTPException(status_code=404, detail="Сессия консилиума не найдена")
     row.user_rating = payload.rating
@@ -598,10 +622,12 @@ def submit_consilium_feedback(
 
 
 @router.get("/account/{account_id}/export")
-def export_account_data(account_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
-    account = db.query(Account).filter(Account.id == account_id).first()
-    if not account:
-        raise HTTPException(status_code=404, detail="Аккаунт не найден")
+def export_account_data(
+    account_id: str,
+    db: Session = Depends(get_db),
+    account: Account = Depends(get_current_account),
+) -> dict[str, Any]:
+    ensure_owner(account_id, account)
     docs = db.query(MedicalDocument).filter(MedicalDocument.account_id == account_id).all()
     sessions = db.query(ConsiliumSession).filter(ConsiliumSession.account_id == account_id).all()
     return {
@@ -623,10 +649,12 @@ def export_account_data(account_id: str, db: Session = Depends(get_db)) -> dict[
 
 
 @router.delete("/account/{account_id}")
-def delete_account_permanently(account_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
-    account = db.query(Account).filter(Account.id == account_id).first()
-    if not account:
-        raise HTTPException(status_code=404, detail="Аккаунт не найден")
+def delete_account_permanently(
+    account_id: str,
+    db: Session = Depends(get_db),
+    account: Account = Depends(get_current_account),
+) -> dict[str, Any]:
+    ensure_owner(account_id, account)
     db.delete(account)
     db.commit()
     return {"deleted": True, "account_id": account_id}
