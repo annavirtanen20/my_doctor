@@ -18,6 +18,25 @@ function ruDate(iso: string | undefined): string {
   return m ? `${m[3]}.${m[2]}.${m[1]}` : iso || "";
 }
 
+/** "6.58 (2025-04-15) -> 7.1 (2025-06-01)" → пары [дата, значение] для показа. */
+export function trendPoints(trend: string | undefined): { date: string; value: string }[] {
+  if (!trend) return [];
+  return trend
+    .split("->")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => {
+      const m = /^(.*?)\s*\((\d{4}-\d{2}-\d{2})\)$/.exec(part);
+      return m ? { value: m[1], date: ruDate(m[2]) } : { value: part, date: "" };
+    });
+}
+
+function trendText(trend: string | undefined): string {
+  return trendPoints(trend)
+    .map((p) => (p.date ? `${p.date}: ${p.value}` : p.value))
+    .join(" → ");
+}
+
 export function countAbnormal(data: any): { total: number; abnormal: number } {
   const list: any[] = data?.all_latest_biomarkers || [];
   return { total: list.length, abnormal: list.filter((b) => DEVIATION[b.status]).length };
@@ -44,13 +63,13 @@ export function DoctorSheet({
   const notes: any[] = data.recent_clinical_notes || [];
 
   return (
-    <div className="max-w-4xl mx-auto p-4 sm:p-8 bg-white min-h-screen">
+    <div className="max-w-4xl mx-auto px-3 py-4 sm:p-8 bg-white min-h-screen break-words overflow-x-hidden print:overflow-visible">
       <div className="flex items-start justify-between gap-3 border-b border-slate-300 pb-4 mb-5">
-        <div>
+        <div className="min-w-0">
           <div className="text-xs uppercase tracking-wider font-semibold text-teal-800">
             {APP_NAME} • Выписка из архива пациента
           </div>
-          <h1 className="text-xl font-bold text-slate-900 mt-1">
+          <h1 className="text-lg sm:text-xl font-bold text-slate-900 mt-1">
             Сводка анамнеза и лабораторной динамики
           </h1>
           {name && (
@@ -117,7 +136,18 @@ export function DoctorSheet({
           Постоянно принимаемые препараты и добавки (со слов пациента)
         </h2>
         {pf.current_medications?.length ? (
-          <table className="w-full text-xs text-left">
+          <>
+          <ul className="sm:hidden print:hidden divide-y divide-slate-100 text-sm">
+            {pf.current_medications.map((m: any, idx: number) => (
+              <li key={idx} className="py-1.5">
+                <div className="font-medium text-slate-900">{m.name}</div>
+                <div className="text-xs text-slate-600">
+                  {[m.dosage, m.schedule].filter(Boolean).join(" · ") || "Дозировка не указана"}
+                </div>
+              </li>
+            ))}
+          </ul>
+          <table className="hidden sm:table print:table w-full text-xs text-left">
             <thead>
               <tr className="border-b border-slate-200 text-slate-500">
                 <th className="py-1">Препарат</th>
@@ -135,6 +165,7 @@ export function DoctorSheet({
               ))}
             </tbody>
           </table>
+          </>
         ) : (
           <p className="text-xs text-slate-500">Постоянная терапия не указана.</p>
         )}
@@ -188,7 +219,55 @@ export function DoctorSheet({
         </div>
         {biomarkers.length ? (
           <>
-            <table className="w-full text-xs text-left">
+            {/* Телефон: карточки вместо таблицы (таблица не помещается в 360–400 px) */}
+            <ul className="sm:hidden print:hidden -mx-1 divide-y divide-slate-100">
+              {biomarkers.map((b: any) => {
+                const dev = DEVIATION[b.status as string];
+                const points = trendPoints(b.trend);
+                return (
+                  <li
+                    key={b.code}
+                    className={
+                      dev
+                        ? "lab-abnormal my-1.5 rounded-lg border-l-4 border-rose-700 bg-rose-100 px-2.5 py-2 text-rose-950"
+                        : "border-l-4 border-transparent px-2.5 py-2"
+                    }
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className={`min-w-0 text-sm ${dev ? "font-bold" : "text-slate-900"}`}>
+                        {b.name}
+                      </div>
+                      <div
+                        className={`shrink-0 text-right text-sm tabular-nums ${
+                          dev ? "font-bold text-rose-800" : "font-medium text-slate-900"
+                        }`}
+                      >
+                        {b.latest_value} {b.unit}
+                      </div>
+                    </div>
+                    <div className="mt-0.5 flex items-center justify-between gap-3 text-xs">
+                      <span className={dev ? "text-rose-900" : "text-slate-500"}>
+                        Референс: {b.ref_range || "—"}
+                      </span>
+                      {dev && (
+                        <span className="shrink-0 whitespace-nowrap rounded border border-rose-800 bg-white px-1.5 py-px text-[11px] font-bold text-rose-800">
+                          {dev}
+                        </span>
+                      )}
+                    </div>
+                    {points.length > 1 && (
+                      <div className={`mt-1 text-xs ${dev ? "text-rose-900" : "text-slate-600"}`}>
+                        Динамика: {points.map((p) => (p.date ? `${p.date}: ${p.value}` : p.value)).join(" → ")}
+                      </div>
+                    )}
+                    {points.length === 1 && points[0].date && (
+                      <div className="mt-0.5 text-[11px] text-slate-500">Дата анализа: {points[0].date}</div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+            <table className="hidden sm:table print:table w-full text-xs text-left">
               <thead>
                 <tr className="border-b border-slate-200 text-slate-500">
                   <th className="py-1.5 pl-2">Показатель</th>
@@ -228,7 +307,7 @@ export function DoctorSheet({
                       </td>
                       <td className="py-1.5">{b.ref_range || "—"}</td>
                       <td className={`py-1.5 ${dev ? "text-rose-900" : "text-slate-600"}`}>
-                        {b.trend}
+                        {trendText(b.trend)}
                       </td>
                     </tr>
                   );
@@ -237,7 +316,7 @@ export function DoctorSheet({
             </table>
             {abnormalCount > 0 && (
               <p className="mt-2 text-[11px] text-slate-500">
-                Показатели вне референса выделены и стоят в начале таблицы: ↑ выше нормы, ↓ ниже нормы, ≠ качественное отклонение.
+                Показатели вне референса выделены и стоят в начале списка: ↑ выше нормы, ↓ ниже нормы, ≠ качественное отклонение.
               </p>
             )}
           </>
