@@ -7,11 +7,13 @@ from app.api.auth_routes import router as auth_router
 from app.api.routes import router as api_router
 from app.core.config import allowed_cors_origins, is_local_dev, settings
 from app.db.database import init_db
+from app.services import speech
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    speech.warm_up_in_background()
     yield
 
 

@@ -8,6 +8,8 @@ import pytest
 os.environ["DATABASE_URL"] = "sqlite:///" + os.path.join(tempfile.mkdtemp(prefix="medvault_tests_"), "test.db")
 # Лимиты считаем в памяти, без живого Redis
 os.environ["REDIS_URL"] = ""
+# Не скачиваем модель речи в автотестах
+os.environ["SPEECH_ENABLED"] = "false"
 os.environ["OPENROUTER_API_KEY"] = ""
 os.environ["APP_ENV"] = "development"
 os.environ["SMTP_HOST"] = ""

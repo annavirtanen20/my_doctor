@@ -364,7 +364,16 @@ export const DOCUMENT_DESKTOP_ACCEPT = ".pdf,.txt,application/pdf,text/plain,ima
 export const DOCUMENT_NOTE = "ФИО, телефон и адрес удаляем до сохранения. Само фото не храним, только распознанный текст.";
 
 /** Строка внизу поля жалобы: «+», превью вложений и подсказка. */
-export function AttachmentBar({ att, disabled }: { att: Attachments; disabled?: boolean }) {
+export function AttachmentBar({
+  att,
+  disabled,
+  trailing,
+}: {
+  att: Attachments;
+  disabled?: boolean;
+  /** Справа в той же строке: кнопка микрофона */
+  trailing?: React.ReactNode;
+}) {
   const picker = useFilePicker({
     options: COMPLAINT_OPTIONS,
     desktopAccept: "image/*,video/*,.pdf,.txt,application/pdf,text/plain",
@@ -453,6 +462,7 @@ export function AttachmentBar({ att, disabled }: { att: Attachments; disabled?: 
           <span className="text-sm text-slate-500">Фото, видео или PDF: перетащите сюда или вставьте скриншот</span>
         )}
         {!att.items.length && isTouch && <span className="text-sm text-slate-500">Фото, видео или файл</span>}
+        {trailing}
       </div>
 
       {att.items.length > 0 && <p className="px-3 pb-2 text-xs text-slate-500">{PRIVACY_NOTE}</p>}

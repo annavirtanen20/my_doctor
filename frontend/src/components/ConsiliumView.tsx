@@ -11,6 +11,7 @@ import {
 } from "@/components/Icons";
 import type { RedFlagInfo } from "@/components/EmergencyScreen";
 import { AttachmentBar, useComplaintAttachments } from "@/components/AttachmentPicker";
+import { VoiceInputButton } from "@/components/VoiceInput";
 
 interface Props {
   accountId: string;
@@ -310,7 +311,17 @@ export function ConsiliumView({
               placeholder="Например: со вчерашнего вечера болит голова, давит на виски…"
               className="block w-full resize-none rounded-2xl bg-transparent px-4 pt-3.5 pb-2 text-lg text-slate-900 placeholder:text-slate-500 focus:outline-none"
             />
-            <AttachmentBar att={att} disabled={busy} />
+            <AttachmentBar
+              att={att}
+              disabled={busy}
+              trailing={
+                <VoiceInputButton
+                  disabled={busy}
+                  onError={att.setError}
+                  onText={(text) => setComplaints((prev) => (prev.trim() ? `${prev.trimEnd()} ${text}` : text))}
+                />
+              }
+            />
           </div>
           {att.error && (
             <p role="alert" className="-mt-2 text-base text-rose-700">

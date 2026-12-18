@@ -28,6 +28,13 @@ class Settings(BaseSettings):
     # Защита баланса OpenRouter: сколько разборов консилиума за сутки на весь сервис
     consilium_daily_cap: int = 500
 
+    # Голосовой ввод жалобы: распознавание на нашем сервере (faster-whisper), аудио не сохраняется
+    speech_enabled: bool = True
+    # large-v3-turbo заметно точнее small на русской речи (≈1,2 ГБ памяти, ~10 с на фразу на 4 ядрах)
+    speech_model: str = "large-v3-turbo"
+    # Через сколько секунд простоя выгружать модель из памяти (0 — держать всегда)
+    speech_idle_unload_seconds: int = 600
+
     # OpenRouter vendor-agnostic gateway
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"

@@ -26,6 +26,7 @@ LIMITS: dict[str, list[tuple[str, int, int]]] = {
     "consilium_run": [("account", 10, HOUR), ("account", 40, DAY), ("ip", 20, HOUR), ("ip", 80, DAY)],
     "interview": [("account", 30, HOUR), ("ip", 60, HOUR)],
     "upload": [("account", 40, HOUR), ("ip", 80, HOUR)],
+    "speech": [("account", 60, HOUR), ("ip", 120, HOUR)],
 }
 
 _lock = threading.Lock()

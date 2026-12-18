@@ -46,6 +46,7 @@ from app.services.attachments import (
 from app.services.clinical_knowledge import filter_meaningful_items
 from app.services.consilium import generate_interview_questions, run_blind_consilium
 from app.services.red_flags import check_red_flags
+from app.services import speech
 from app.services.document_kind import (
     DOC_TYPES,
     auto_title,
@@ -154,6 +155,7 @@ def health_check() -> dict[str, Any]:
         "app_name": settings.app_name,
         "zero_pii_mode": True,
         "ocr_available": ocr_available(),
+        "speech_available": speech.speech_installed(),
         "openrouter_configured": bool(settings.openrouter_api_key.strip()),
         "key_masked": mask_api_key(settings.openrouter_api_key),
         "consilium_models": [
@@ -632,6 +634,26 @@ def revoke_doctor_share_link(
     link.revoked = True
     db.commit()
     return {"revoked": True, "token": token}
+
+
+@router.post("/speech/transcribe")
+async def transcribe_speech(
+    request: Request,
+    audio: UploadFile = File(...),
+    account: Account = Depends(get_current_account),
+) -> dict[str, str]:
+    """Голос → текст жалобы. Запись распознаётся в памяти нашего сервера и сразу удаляется."""
+    rate_limit.enforce("speech", request, account.id)
+    raw = await audio.read(speech.MAX_AUDIO_BYTES + 1)
+    try:
+        text = await asyncio.to_thread(speech.transcribe, raw)
+    except speech.SpeechUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except speech.SpeechError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        del raw
+    return {"text": text}
 
 
 @router.post("/consilium/attachments")

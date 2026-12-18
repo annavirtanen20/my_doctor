@@ -131,3 +131,40 @@ def test_heavy_file_work_runs_off_the_event_loop(monkeypatch):
     )
     assert r.status_code == 200
     assert seen == [True]
+
+
+def test_speech_transcribe_returns_text_and_keeps_nothing(monkeypatch):
+    from app.services import speech
+
+    seen: list[int] = []
+
+    def fake_transcribe(audio: bytes) -> str:
+        seen.append(len(audio))
+        return "третий день болит голова"
+
+    monkeypatch.setattr(speech, "transcribe", fake_transcribe)
+    client = TestClient(app)
+    r = client.post(
+        "/api/v1/speech/transcribe",
+        headers=_session(client),
+        files={"audio": ("voice.webm", b"\x1aE\xdf\xa3fake", "audio/webm")},
+    )
+    assert r.status_code == 200 and r.json() == {"text": "третий день болит голова"}
+    assert seen == [8]
+
+
+def test_speech_unavailable_gives_clear_error():
+    client = TestClient(app)
+    r = client.post(
+        "/api/v1/speech/transcribe",
+        headers=_session(client),
+        files={"audio": ("voice.webm", b"abc", "audio/webm")},
+    )
+    assert r.status_code == 503
+    assert "Голосовой ввод" in r.json()["detail"]
+
+
+def test_speech_needs_session():
+    client = TestClient(app)
+    r = client.post("/api/v1/speech/transcribe", files={"audio": ("v.webm", b"abc", "audio/webm")})
+    assert r.status_code == 401
