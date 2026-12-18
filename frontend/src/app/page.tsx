@@ -23,11 +23,12 @@ import {
   useFilePicker,
 } from "@/components/AttachmentPicker";
 import { AccountCard } from "@/components/AccountCard";
+import { DoctorTab } from "@/components/DoctorTab";
+import { SHEET_NAME_KEY } from "@/components/DoctorSheet";
 import { Me, authPost, clearSession, ensureSession } from "@/lib/auth";
 import {
   AlertTriangleIcon,
   CheckCircleIcon,
-  CopyIcon,
   FileMedicalIcon,
   PlusIcon,
   HeartPulseIcon,
@@ -92,14 +93,6 @@ export default function HomePage() {
   const [dragActive, setDragActive] = useState<boolean>(false);
   const [uploading, setUploading] = useState<boolean>(false);
 
-  // Doctor share link state
-  const [shareInfo, setShareInfo] = useState<{
-    token: string;
-    expires_at: string;
-    share_path: string;
-  } | null>(null);
-  const [copiedDoctorUrl, setCopiedDoctorUrl] = useState(false);
-
   function showToast(type: "ok" | "err", text: string) {
     setToast({ type, text });
   }
@@ -108,7 +101,6 @@ export default function HomePage() {
     setDocuments([]);
     setTrends([]);
     setProfile(null);
-    setShareInfo(null);
     setBirthYear("");
     setSex("");
     setBloodType("");
@@ -138,6 +130,12 @@ export default function HomePage() {
 
   useEffect(() => {
     void initSession();
+    // Возврат с листа для врача (/doctor/preview) ведёт на /?tab=doctor
+    const tab = new URLSearchParams(window.location.search).get("tab");
+    if (tab === "doctor" || tab === "records" || tab === "profile") {
+      setActiveTab(tab);
+      window.history.replaceState(null, "", window.location.pathname);
+    }
     const notice = window.sessionStorage.getItem("chtosomnoy_login_notice");
     if (notice) {
       window.sessionStorage.removeItem("chtosomnoy_login_notice");
@@ -179,6 +177,8 @@ export default function HomePage() {
     }
     clearSession();
     resetLocalState();
+    // ФИО для листа врача хранится только в браузере: при выходе и удалении его тоже стираем
+    window.localStorage.removeItem(SHEET_NAME_KEY);
     await initSession();
     showToast("ok", "Вы вышли из аккаунта.");
   }
@@ -370,61 +370,6 @@ export default function HomePage() {
     }
   }
 
-  async function handleCreateDoctorLink(ttlMinutes: number) {
-    setToast(null);
-    try {
-      if (!profile) {
-        await apiFetch("/profile", {
-          method: "POST",
-          body: JSON.stringify({
-            account_id: accountId,
-            birth_year: birthYear ? Number(birthYear) : null,
-            sex: sex || null,
-            chronic_conditions: chronicList,
-            allergies: allergyList,
-            current_medications: medications.filter((m) => m.name.trim()),
-          }),
-        });
-      }
-      const res = await apiFetch<{
-        token: string;
-        expires_at: string;
-        share_path: string;
-      }>("/doctor-share", {
-        method: "POST",
-        body: JSON.stringify({
-          account_id: accountId,
-          mode: "doctor_view",
-          ttl_minutes: ttlMinutes,
-        }),
-      });
-      setShareInfo(res);
-      showToast("ok", "Ссылка для врача готова.");
-    } catch (err: any) {
-      showToast("err", "Не получилось создать ссылку. Попробуйте ещё раз.");
-    }
-  }
-
-  async function handleCopyDoctorUrl() {
-    if (!shareInfo || typeof window === "undefined") return;
-    try {
-      await navigator.clipboard.writeText(
-        `${window.location.origin}${shareInfo.share_path}`
-      );
-      setCopiedDoctorUrl(true);
-      setTimeout(() => setCopiedDoctorUrl(false), 2000);
-    } catch {
-      // ignore
-    }
-  }
-
-  async function handleRevokeLink() {
-    if (!shareInfo) return;
-    await apiFetch(`/doctor-share/${shareInfo.token}`, { method: "DELETE" });
-    setShareInfo(null);
-    showToast("ok", "Ссылка отключена, врач больше не сможет её открыть.");
-  }
-
   async function handleDeleteEverything() {
     if (
       !window.confirm(
@@ -440,6 +385,8 @@ export default function HomePage() {
     }
     clearSession();
     resetLocalState();
+    // ФИО для листа врача хранится только в браузере: при выходе и удалении его тоже стираем
+    window.localStorage.removeItem(SHEET_NAME_KEY);
     await initSession();
     showToast("ok", "Все ваши данные и способы входа удалены.");
   }
@@ -1103,6 +1050,38 @@ export default function HomePage() {
               Сохранить профиль здоровья
             </button>
           </form>
+
+          {/* Privacy Control Card */}
+          <section className="bg-white border border-slate-200/90 rounded-3xl p-5 sm:p-7 shadow-sm space-y-4">
+            <div className="flex items-center gap-2.5">
+              <ShieldCheckIcon className="w-5 h-5 text-teal-700" />
+              <h3 className="text-base font-bold text-slate-900">
+                Ваши данные
+              </h3>
+            </div>
+            <p className="text-xs text-slate-600">
+              {me && !me.is_anonymous
+                ? "Вы вошли: данные доступны на любом устройстве после входа."
+                : "Вы не вошли: данные привязаны к этому браузеру. Войдите (карточка вверху), чтобы их не потерять."}
+            </p>
+            <div className="flex flex-wrap gap-3">
+              <button
+                type="button"
+                onClick={handleExport}
+                className="px-4 py-2.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold hover:bg-slate-200"
+              >
+                Скачать все мои данные
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteEverything}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold hover:bg-rose-100"
+              >
+                <TrashIcon className="w-4 h-4" />
+                Удалить аккаунт и все файлы навсегда
+              </button>
+            </div>
+          </section>
           </div>
         )}
 
@@ -1118,112 +1097,13 @@ export default function HomePage() {
           />
         )}
 
-        {/* TAB 4: DOCTOR VIEW & PRIVACY VAULT */}
+        {/* TAB 4: лист для врача (вся логика в DoctorTab) */}
         {activeTab === "doctor" && (
-          <div className="space-y-6">
-            <section className="bg-white border border-slate-200/90 rounded-3xl p-5 sm:p-7 shadow-sm space-y-5">
-              <div className="flex items-start gap-3.5">
-                <div className="w-11 h-11 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
-                  <StethoscopeIcon className="w-6 h-6" />
-                </div>
-                <div>
-                  <h2 className="text-lg font-bold text-slate-900">
-                    Лист для врача
-                  </h2>
-                  <p className="text-sm text-slate-600 mt-1 leading-relaxed">
-                    Покажите врачу с телефона или распечатайте на одном листе A4. Там аллергии, лекарства и анализы, без выводов ИИ. Ссылка работает ограниченное время, её можно отключить в любой момент.
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-3">
-                <button
-                  type="button"
-                  onClick={() => handleCreateDoctorLink(30)}
-                  className="px-5 py-2.5 rounded-xl bg-teal-700 text-white text-sm font-semibold hover:bg-teal-800 shadow-sm transition"
-                >
-                  Ссылка на 30 минут (на приём)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleCreateDoctorLink(1440)}
-                  className="px-5 py-2.5 rounded-xl bg-slate-100 text-slate-800 border border-slate-200 text-sm font-semibold hover:bg-slate-200 transition"
-                >
-                  Ссылка на 24 часа
-                </button>
-              </div>
-
-              {shareInfo && (
-                <div className="p-5 rounded-2xl bg-emerald-50/70 border border-emerald-200 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-sm font-bold text-emerald-950">
-                      Ссылка работает
-                    </span>
-                    <span className="text-xs text-emerald-800">
-                      До {new Date(shareInfo.expires_at).toLocaleString("ru-RU")}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <a
-                      href={shareInfo.share_path}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="px-4 py-2 rounded-xl bg-teal-700 text-white text-xs font-semibold hover:bg-teal-800"
-                    >
-                      Открыть лист / распечатать
-                    </a>
-                    <button
-                      type="button"
-                      onClick={handleCopyDoctorUrl}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                    >
-                      <CopyIcon className="w-3.5 h-3.5" />
-                      {copiedDoctorUrl ? "Скопировано!" : "Копировать ссылку"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleRevokeLink}
-                      className="px-3.5 py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700"
-                    >
-                      Отключить ссылку
-                    </button>
-                  </div>
-                </div>
-              )}
-            </section>
-
-            {/* Privacy Control Card */}
-            <section className="bg-white border border-slate-200/90 rounded-3xl p-5 sm:p-7 shadow-sm space-y-4">
-              <div className="flex items-center gap-2.5">
-                <ShieldCheckIcon className="w-5 h-5 text-teal-700" />
-                <h3 className="text-base font-bold text-slate-900">
-                  Ваши данные
-                </h3>
-              </div>
-              <p className="text-xs text-slate-600">
-                {me && !me.is_anonymous
-                  ? "Вы вошли: данные доступны на любом устройстве после входа."
-                  : "Вы не вошли: данные привязаны к этому браузеру. Войдите в профиле, чтобы их не потерять."}
-              </p>
-              <div className="flex flex-wrap gap-3">
-                <button
-                  type="button"
-                  onClick={handleExport}
-                  className="px-4 py-2.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold hover:bg-slate-200"
-                >
-                  Скачать все мои данные
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDeleteEverything}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold hover:bg-rose-100"
-                >
-                  <TrashIcon className="w-4 h-4" />
-                  Удалить аккаунт и все файлы навсегда
-                </button>
-              </div>
-            </section>
-          </div>
+          <DoctorTab
+            onToast={showToast}
+            onGoToProfile={() => goToTab("profile")}
+            onGoToRecords={() => goToTab("records")}
+          />
         )}
       </main>
 

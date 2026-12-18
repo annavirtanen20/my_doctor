@@ -95,6 +95,21 @@ def test_cannot_read_or_change_someone_elses_data():
     assert client.delete(f"/api/v1/doctor-share/{share['token']}", headers=h_b).status_code == 404
     # врач по ссылке по-прежнему открывает лист без входа
     assert client.get(f"/api/v1/doctor-share/{share['token']}").status_code == 200
+    # просмотры владельца не считаются просмотрами врача
+    client.get(f"/api/v1/doctor-share/{share['token']}", headers=h_b)
+    own = client.get(f"/api/v1/doctor-share/{share['token']}", headers=h_a).json()
+    assert own["views_count"] == 2
+    # список ссылок и лист без ссылки — только свои
+    links = client.get("/api/v1/doctor-share", headers=h_a).json()
+    assert [l["token"] for l in links] == [share["token"]]
+    assert links[0]["views_count"] == 2
+    assert client.get("/api/v1/doctor-share", headers=h_b).json() == []
+    assert client.get("/api/v1/doctor-share").status_code == 401
+    assert client.get("/api/v1/doctor-sheet").status_code == 401
+    assert "all_latest_biomarkers" in client.get("/api/v1/doctor-sheet", headers=h_a).json()
+    # отключённая ссылка пропадает из списка
+    client.delete(f"/api/v1/doctor-share/{share['token']}", headers=h_a)
+    assert client.get("/api/v1/doctor-share", headers=h_a).json() == []
     # владелец видит своё
     assert len(client.get(f"/api/v1/documents/{acc_a}", headers=h_a).json()) == 1
 

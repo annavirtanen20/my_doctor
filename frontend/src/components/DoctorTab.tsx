@@ -1,0 +1,355 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import qrcode from "qrcode-generator";
+import { apiFetch } from "@/lib/api";
+import { CopyIcon, StethoscopeIcon } from "@/components/Icons";
+import { SHEET_NAME_KEY, countAbnormal } from "@/components/DoctorSheet";
+
+interface ShareLink {
+  token: string;
+  expires_at: string;
+  views_count: number;
+  share_path: string;
+}
+
+function plural(n: number, one: string, few: string, many: string): string {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+  return many;
+}
+
+function untilText(iso: string): string {
+  const d = new Date(iso);
+  const now = new Date();
+  const time = d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  if (d.toDateString() === now.toDateString()) return `до ${time}`;
+  const tomorrow = new Date(now);
+  tomorrow.setDate(now.getDate() + 1);
+  if (d.toDateString() === tomorrow.toDateString()) return `до завтра, ${time}`;
+  return `до ${d.toLocaleDateString("ru-RU")}, ${time}`;
+}
+
+/** Полная ссылка для врача. ФИО кладём в #-часть: браузер её на сервер не отправляет. */
+function fullUrl(link: ShareLink, name: string): string {
+  const base = `${window.location.origin}${link.share_path}`;
+  const trimmed = name.trim();
+  return trimmed ? `${base}#name=${encodeURIComponent(trimmed)}` : base;
+}
+
+function QrCode({ text }: { text: string }) {
+  const qr = qrcode(0, "M");
+  qr.addData(text);
+  qr.make();
+  return (
+    <div
+      className="w-[150px] h-[150px] shrink-0 rounded-lg bg-white p-1.5 border border-emerald-200 [&>svg]:w-full [&>svg]:h-full"
+      aria-label="QR-код ссылки для врача"
+      dangerouslySetInnerHTML={{ __html: qr.createSvgTag({ cellSize: 4, margin: 0, scalable: true }) }}
+    />
+  );
+}
+
+function Stat({ value, label, alert }: { value: number | string; label: string; alert?: boolean }) {
+  return (
+    <div
+      className={`rounded-xl border px-3 py-2.5 ${
+        alert ? "bg-rose-50 border-rose-200" : "bg-slate-50 border-slate-200"
+      }`}
+    >
+      <div className={`text-lg font-bold ${alert ? "text-rose-800" : "text-slate-900"}`}>{value}</div>
+      <div className="text-xs text-slate-600">{label}</div>
+    </div>
+  );
+}
+
+function StepTitle({ n, children }: { n: number; children: React.ReactNode }) {
+  return (
+    <h3 className="flex items-center gap-2.5 text-base font-bold text-slate-900">
+      <span className="w-6 h-6 rounded-full bg-teal-700 text-white text-xs flex items-center justify-center shrink-0">
+        {n}
+      </span>
+      {children}
+    </h3>
+  );
+}
+
+/**
+ * Вкладка «Для врача» — единственное место управления листом:
+ * 1) что увидит врач и ФИО, 2) как показать (экран, печать, ссылка), 3) действующие ссылки.
+ * Сам лист (/doctor/[token]) — только документ для врача.
+ */
+export function DoctorTab({
+  onToast,
+  onGoToProfile,
+  onGoToRecords,
+}: {
+  onToast: (type: "ok" | "err", text: string) => void;
+  onGoToProfile: () => void;
+  onGoToRecords: () => void;
+}) {
+  const [sheet, setSheet] = useState<any | null>(null);
+  const [links, setLinks] = useState<ShareLink[] | null>(null);
+  const [name, setName] = useState("");
+  const [choosingTtl, setChoosingTtl] = useState(false);
+  const [freshToken, setFreshToken] = useState<string | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+  const [qrOpen, setQrOpen] = useState<string | null>(null);
+
+  const loadLinks = useCallback(async () => {
+    try {
+      setLinks(await apiFetch<ShareLink[]>("/doctor-share"));
+    } catch {
+      setLinks([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    setName(window.localStorage.getItem(SHEET_NAME_KEY) || "");
+    apiFetch<any>("/doctor-sheet").then(setSheet).catch(() => setSheet(null));
+    void loadLinks();
+  }, [loadLinks]);
+
+  function changeName(value: string) {
+    setName(value);
+    if (value.trim()) window.localStorage.setItem(SHEET_NAME_KEY, value);
+    else window.localStorage.removeItem(SHEET_NAME_KEY);
+  }
+
+  async function createLink(ttlMinutes: number) {
+    try {
+      const res = await apiFetch<ShareLink>("/doctor-share", {
+        method: "POST",
+        body: JSON.stringify({ mode: "doctor_view", ttl_minutes: ttlMinutes }),
+      });
+      setChoosingTtl(false);
+      setFreshToken(res.token);
+      setQrOpen(res.token);
+      await loadLinks();
+      onToast("ok", "Ссылка для врача готова.");
+    } catch {
+      onToast("err", "Не получилось создать ссылку. Попробуйте ещё раз.");
+    }
+  }
+
+  async function copyLink(link: ShareLink) {
+    try {
+      await navigator.clipboard.writeText(fullUrl(link, name));
+      setCopied(link.token);
+      setTimeout(() => setCopied(null), 2000);
+    } catch {
+      onToast("err", "Не получилось скопировать. Откройте QR-код или «Поделиться».");
+    }
+  }
+
+  async function shareLink(link: ShareLink) {
+    try {
+      await navigator.share({ title: "Лист для врача", url: fullUrl(link, name) });
+    } catch {
+      // пользователь закрыл окно «Поделиться»
+    }
+  }
+
+  async function revokeLink(link: ShareLink) {
+    try {
+      await apiFetch(`/doctor-share/${link.token}`, { method: "DELETE" });
+      await loadLinks();
+      onToast("ok", "Ссылка отключена, врач больше не сможет её открыть.");
+    } catch {
+      onToast("err", "Не получилось отключить ссылку. Попробуйте ещё раз.");
+    }
+  }
+
+  const pf = sheet?.patient_facts || {};
+  const { total, abnormal } = countAbnormal(sheet);
+  const allergies = pf.allergies?.length || 0;
+  const meds = pf.current_medications?.length || 0;
+  const studies = sheet?.recent_clinical_notes?.length || 0;
+  const canShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
+
+  const card = "bg-white border border-slate-200/90 rounded-3xl p-5 sm:p-7 shadow-sm space-y-4";
+  const option =
+    "flex-1 min-w-[150px] text-left rounded-2xl border px-4 py-3 transition";
+
+  return (
+    <div className="space-y-6">
+      <section className={card}>
+        <div className="flex items-start gap-3.5">
+          <div className="w-11 h-11 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+            <StethoscopeIcon className="w-6 h-6" />
+          </div>
+          <div>
+            <h2 className="text-lg font-bold text-slate-900">Лист для врача</h2>
+            <p className="text-sm text-slate-600 mt-1 leading-relaxed">
+              Одна страница A4: аллергии, лекарства и анализы, без выводов ИИ.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* 1. Что увидит врач */}
+      <section className={card}>
+        <StepTitle n={1}>Что увидит врач</StepTitle>
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+          <Stat value={sheet ? allergies : "…"} label={plural(allergies, "аллергия", "аллергии", "аллергий")} />
+          <Stat value={sheet ? meds : "…"} label={plural(meds, "лекарство", "лекарства", "лекарств")} />
+          <Stat
+            value={sheet ? studies : "…"}
+            label="МРТ, УЗИ, выписки"
+          />
+          <Stat value={sheet ? total : "…"} label={plural(total, "анализ", "анализа", "анализов")} />
+          <Stat value={sheet ? abnormal : "…"} label="вне нормы" alert={abnormal > 0} />
+        </div>
+        {sheet && (allergies === 0 && meds === 0 ? (
+          <p className="text-xs text-slate-600">
+            Аллергии и лекарства не указаны.{" "}
+            <button type="button" onClick={onGoToProfile} className="font-semibold text-teal-800 underline">
+              Заполнить профиль
+            </button>
+          </p>
+        ) : total === 0 && studies === 0 ? (
+          <p className="text-xs text-slate-600">
+            Анализов пока нет.{" "}
+            <button type="button" onClick={onGoToRecords} className="font-semibold text-teal-800 underline">
+              Загрузить бланк
+            </button>
+          </p>
+        ) : null)}
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">
+            ФИО на листе (необязательно). Хранится только на этом устройстве, на сервер не передаётся.
+          </label>
+          <input
+            type="text"
+            value={name}
+            onChange={(e) => changeName(e.target.value)}
+            placeholder="Например: Иванова Мария Сергеевна"
+            className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+          />
+        </div>
+      </section>
+
+      {/* 2. Как показать врачу */}
+      <section className={card}>
+        <StepTitle n={2}>Как показать врачу</StepTitle>
+        <div className="flex flex-wrap gap-3">
+          <a href="/doctor/preview" className={`${option} border-slate-300 bg-white hover:bg-slate-50`}>
+            <div className="text-sm font-bold text-slate-900">Показать с экрана</div>
+            <div className="text-xs text-slate-500 mt-0.5">Открыть лист на весь экран</div>
+          </a>
+          <a href="/doctor/preview?print=1" className={`${option} border-slate-300 bg-white hover:bg-slate-50`}>
+            <div className="text-sm font-bold text-slate-900">Распечатать / PDF</div>
+            <div className="text-xs text-slate-500 mt-0.5">Без создания ссылки</div>
+          </a>
+          <button
+            type="button"
+            onClick={() => setChoosingTtl((v) => !v)}
+            aria-expanded={choosingTtl}
+            className={`${option} border-teal-700 bg-teal-700 hover:bg-teal-800`}
+          >
+            <div className="text-sm font-bold text-white">Отправить ссылку</div>
+            <div className="text-xs text-teal-50 mt-0.5">Врач откроет лист у себя</div>
+          </button>
+        </div>
+        {choosingTtl && (
+          <div className="rounded-2xl border border-teal-200 bg-teal-50 p-3.5 flex flex-wrap items-center gap-2.5">
+            <span className="text-sm text-teal-950 mr-1">Сколько будет работать ссылка?</span>
+            <button
+              type="button"
+              onClick={() => createLink(30)}
+              className="px-4 py-2 rounded-xl bg-teal-700 text-white text-sm font-semibold hover:bg-teal-800"
+            >
+              30 минут (на приём)
+            </button>
+            <button
+              type="button"
+              onClick={() => createLink(1440)}
+              className="px-4 py-2 rounded-xl bg-white border border-teal-300 text-teal-900 text-sm font-semibold hover:bg-teal-100"
+            >
+              24 часа
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* 3. Активные ссылки */}
+      <section className={card}>
+        <StepTitle n={3}>Активные ссылки</StepTitle>
+        {links === null ? (
+          <p className="text-sm text-slate-500">Загрузка…</p>
+        ) : links.length === 0 ? (
+          <p className="text-sm text-slate-500">
+            Сейчас по ссылке лист никто открыть не может.
+          </p>
+        ) : (
+          <ul className="space-y-3">
+            {links.map((link) => {
+              const fresh = link.token === freshToken;
+              const showQr = qrOpen === link.token;
+              return (
+                <li
+                  key={link.token}
+                  className={`rounded-2xl border p-3.5 ${
+                    fresh ? "border-emerald-300 bg-emerald-50/70" : "border-slate-200"
+                  }`}
+                >
+                  <div className="flex gap-4 items-start">
+                    {showQr && <QrCode text={fullUrl(link, name)} />}
+                    <div className="flex-1 min-w-0 space-y-2">
+                      <div>
+                        <div className="text-sm font-bold text-slate-900">
+                          Ссылка работает {untilText(link.expires_at)}
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          {link.views_count > 0
+                            ? `Врач открыл ${link.views_count} ${plural(link.views_count, "раз", "раза", "раз")}`
+                            : "Врач ещё не открывал"}
+                          {showQr && " · врач может отсканировать QR-код своим телефоном"}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => copyLink(link)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-700 text-white text-xs font-semibold hover:bg-teal-800"
+                        >
+                          <CopyIcon className="w-3.5 h-3.5" />
+                          {copied === link.token ? "Скопировано!" : "Копировать"}
+                        </button>
+                        {canShare && (
+                          <button
+                            type="button"
+                            onClick={() => shareLink(link)}
+                            className="px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            Поделиться…
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setQrOpen(showQr ? null : link.token)}
+                          className="px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          {showQr ? "Скрыть QR" : "QR-код"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => revokeLink(link)}
+                          className="px-3.5 py-2 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800 hover:bg-rose-100"
+                        >
+                          Отключить
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}

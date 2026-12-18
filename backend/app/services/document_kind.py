@@ -78,6 +78,8 @@ _HEADING_RE = re.compile(
     + r"|^[ \t]*(?:врач|подпись|исследование\s+(?:выполнил|провел|провёл))\w*\b"
 )
 
+_STUDY_LABELS = frozenset(label for label, _ in _STUDY_PATTERNS) | {"Обследование"}
+
 MAX_CONCLUSION_CHARS = 900
 
 
@@ -91,6 +93,70 @@ def detect_study_label(text: str, title: str = "") -> str | None:
         if pattern.search(text):
             return label
     return None
+
+
+# Где в протоколе названа область исследования.
+_AREA_FIELD_RE = re.compile(
+    r"(?im)^[ \t]*(?:область|зона|объект|орган)\w*\s+исследовани\w*\s*[:\-—]\s*(?P<area>[^\n]{3,90})"
+)
+# «МРТ пояснично-крестцового отдела…», «Ультразвуковое исследование органов брюшной полости…»
+_STUDY_WORDS = (
+    r"мрт|мскт|кт|узи|уздг|магнитно\s*-?\s*резонансн\w+\s+томограф\w+|"
+    r"компьютерн\w+\s+томограф\w+|ультразвуков\w+\s+исследовани\w+|"
+    r"рентгенограф\w+|рентген\w*|дуплексн\w+\s+сканировани\w+"
+)
+_STUDY_AREA_RE = re.compile(
+    rf"(?i)(?<![а-яё])(?:{_STUDY_WORDS})(?![а-яё])[ \t]+(?P<area>[а-яё][а-яё\- \t]{{2,90}})"
+)
+# Первое слово области: прилагательное или анатомическое существительное в родительном падеже.
+_AREA_START_RE = re.compile(
+    r"(?i)^(?:[\w\-]+(?:ого|его|ой|ей|ых|их)|органов|сосудов|суставов|позвоночника|мозга|"
+    r"железы|желез|почек|сердца|печени|лёгких|легких|груди|шеи|головы|таза|малого|"
+    r"брюшной|щитовидной|молочных|коленного|плечевого|тазобедренного|голеностопного)(?![а-яё])"
+)
+# Слова, после которых идёт уже не область: «с контрастом», «на аппарате», «от 12.03…».
+_AREA_STOP_RE = re.compile(
+    r"(?i)(?<![а-яё])(?:с|со|без|на|от|в|во|по|и|при|аппарат\w*|режим\w*|контраст\w*|"
+    r"заключение|описание|протокол|дата)(?![а-яё])"
+)
+
+
+def detect_study_area(text: str) -> str | None:
+    """
+    Область исследования для заголовка: «пояснично-крестцового отдела позвоночника».
+    Ищем поле «Область исследования: …» (тогда результат начинается с «: ») или слова
+    сразу после «МРТ/КТ/УЗИ…».
+    """
+    head = text[:2000]
+    m = _AREA_FIELD_RE.search(head)
+    if m:
+        area = re.split(r"[.;,(]", m.group("area"))[0].strip()
+        if 3 <= len(area) <= 80:
+            # Поле обычно в именительном падеже («коленный сустав») — отделяем двоеточием.
+            return ": " + (area[:1].lower() + area[1:] if not area[:2].isupper() else area)
+    for m in _STUDY_AREA_RE.finditer(head):
+        candidate = m.group("area").splitlines()[0]
+        stop = _AREA_STOP_RE.search(candidate)
+        if stop:
+            candidate = candidate[: stop.start()]
+        words = candidate.split()[:6]
+        if not words or not _AREA_START_RE.match(words[0]):
+            continue
+        area = " ".join(words).lower().strip(" -")
+        if len(area) >= 4:
+            return area
+    return None
+
+
+def study_title(text: str, title: str = "") -> str | None:
+    """«МРТ пояснично-крестцового отдела позвоночника», «УЗИ» или None."""
+    label = detect_study_label(text, title)
+    if not label:
+        return None
+    area = detect_study_area(text)
+    if not area:
+        return label
+    return f"{label}{area}" if area.startswith(":") else f"{label} {area}"
 
 
 def classify_document(text: str, title: str = "", biomarkers_found: int = 0) -> str:
@@ -154,6 +220,21 @@ _FILENAME_RE = re.compile(r"\.(?:pdf|png|jpe?g|webp|gif|bmp|heic|heif|txt)\s*$",
 
 def looks_like_filename(title: str | None) -> bool:
     return bool(title) and bool(_FILENAME_RE.search(title or ""))
+
+
+def display_title(
+    doc_type: str, title: str | None, text: str, biomarker_names: list[str] | None = None
+) -> str:
+    """
+    Заголовок документа для показа. Имя файла заменяем автоматическим, а голое «МРТ»/«УЗИ»
+    (так сохранялись протоколы раньше) дополняем областью исследования.
+    """
+    title = (title or "").strip()
+    if doc_type == IMAGING and (not title or looks_like_filename(title) or title in _STUDY_LABELS):
+        return study_title(text, title if not looks_like_filename(title) else "") or title or "Обследование"
+    if not title or looks_like_filename(title):
+        return auto_title(doc_type, biomarker_names)
+    return title
 
 
 def auto_title(doc_type: str, biomarker_names: list[str] | None = None, study_label: str | None = None) -> str:

@@ -1,0 +1,262 @@
+import React from "react";
+import { APP_NAME } from "@/lib/api";
+
+/** ФИО на листе хранится только в этом браузере (и в #-части ссылки), на сервер не уходит. */
+export const SHEET_NAME_KEY = "web_doctor_sheet_patient_name";
+
+// Statuses the backend treats as out of range (lab_parser.ABNORMAL_STATUSES).
+// "unknown" (no reference range) is deliberately not highlighted.
+export const DEVIATION: Record<string, string> = {
+  high: "↑ выше нормы",
+  low: "↓ ниже нормы",
+  critical: "‼ критично",
+  abnormal: "≠ отклонение",
+};
+
+function ruDate(iso: string | undefined): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || "");
+  return m ? `${m[3]}.${m[2]}.${m[1]}` : iso || "";
+}
+
+export function countAbnormal(data: any): { total: number; abnormal: number } {
+  const list: any[] = data?.all_latest_biomarkers || [];
+  return { total: list.length, abnormal: list.filter((b) => DEVIATION[b.status]).length };
+}
+
+/** Сам лист для врача: один и тот же для ссылки и для показа/печати владельцем. */
+export function DoctorSheet({
+  data,
+  patientName,
+  expiresAt,
+}: {
+  data: any;
+  patientName?: string;
+  expiresAt?: string;
+}) {
+  const pf = data.patient_facts || {};
+  // Out-of-range values first (stable sort keeps the backend order inside each group).
+  const rawBiomarkers: any[] = data.all_latest_biomarkers || [];
+  const biomarkers = [...rawBiomarkers].sort(
+    (a, b) => Number(!DEVIATION[a.status]) - Number(!DEVIATION[b.status])
+  );
+  const abnormalCount = biomarkers.filter((b) => DEVIATION[b.status]).length;
+  const name = (patientName || "").trim();
+  const notes: any[] = data.recent_clinical_notes || [];
+
+  return (
+    <div className="max-w-4xl mx-auto p-4 sm:p-8 bg-white min-h-screen">
+      <div className="flex items-start justify-between gap-3 border-b border-slate-300 pb-4 mb-5">
+        <div>
+          <div className="text-xs uppercase tracking-wider font-semibold text-teal-800">
+            {APP_NAME} • Выписка из архива пациента
+          </div>
+          <h1 className="text-xl font-bold text-slate-900 mt-1">
+            Сводка анамнеза и лабораторной динамики
+          </h1>
+          {name && (
+            <div className="text-sm font-semibold text-slate-800 mt-1">Пациент: {name}</div>
+          )}
+          <p className="text-xs text-slate-500 mt-0.5">{data.legal_notice}</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => window.print()}
+          className="no-print px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium shrink-0"
+        >
+          Печать / PDF
+        </button>
+      </div>
+
+      {/* Patient Core Facts & Allergies */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-5">
+        <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 text-xs space-y-1">
+          <div className="font-semibold text-slate-900">Антропометрия</div>
+          <div>Пол: {pf.sex === "female" ? "Женский" : pf.sex === "male" ? "Мужской" : "не указан"}</div>
+          <div>Год рождения: {pf.birth_year || "—"} ({pf.age_range})</div>
+          <div>Группа крови: {pf.blood_type ? pf.blood_type.replace("Rh-", "Rh−") : "—"}</div>
+          <div>
+            Рост / Вес / ИМТ: {pf.height_cm || "—"} см / {pf.weight_kg || "—"} кг /{" "}
+            {pf.bmi || "—"}
+          </div>
+        </div>
+
+        <div className="p-3.5 rounded-xl border border-rose-300 bg-rose-50/70 text-xs space-y-1">
+          <div className="font-bold text-rose-950 uppercase">
+            Аллергии и непереносимость
+          </div>
+          {pf.allergies?.length ? (
+            <ul className="list-disc pl-4 text-rose-950 font-medium">
+              {pf.allergies.map((a: string) => (
+                <li key={a}>{a}</li>
+              ))}
+            </ul>
+          ) : (
+            <div className="text-slate-600">Со слов пациента не отмечены</div>
+          )}
+        </div>
+
+        <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 text-xs space-y-1">
+          <div className="font-semibold text-slate-900">
+            Хронические диагнозы (анамнез)
+          </div>
+          {pf.chronic_conditions?.length ? (
+            <ul className="list-disc pl-4 text-slate-800">
+              {pf.chronic_conditions.map((c: string) => (
+                <li key={c}>{c}</li>
+              ))}
+            </ul>
+          ) : (
+            <div className="text-slate-500">Не указаны</div>
+          )}
+        </div>
+      </div>
+
+      {/* Constant Medications */}
+      <div className="mb-5 p-4 rounded-xl border border-slate-200">
+        <h2 className="text-sm font-bold text-slate-900 mb-2">
+          Постоянно принимаемые препараты и добавки (со слов пациента)
+        </h2>
+        {pf.current_medications?.length ? (
+          <table className="w-full text-xs text-left">
+            <thead>
+              <tr className="border-b border-slate-200 text-slate-500">
+                <th className="py-1">Препарат</th>
+                <th className="py-1">Дозировка</th>
+                <th className="py-1">Режим приёма</th>
+              </tr>
+            </thead>
+            <tbody>
+              {pf.current_medications.map((m: any, idx: number) => (
+                <tr key={idx} className="border-b border-slate-100">
+                  <td className="py-1.5 font-medium">{m.name}</td>
+                  <td className="py-1.5">{m.dosage || "—"}</td>
+                  <td className="py-1.5">{m.schedule || "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
+          <p className="text-xs text-slate-500">Постоянная терапия не указана.</p>
+        )}
+      </div>
+
+      {/* МРТ, УЗИ, КТ, выписки: заключения врачей, самые свежие сверху */}
+      {notes.length > 0 && (
+        <div className="mb-5 p-4 rounded-xl border border-slate-200">
+          <h2 className="text-sm font-bold text-slate-900 mb-2">
+            Исследования и выписки (заключения врачей)
+          </h2>
+          <ul className="divide-y divide-slate-100">
+            {notes.map((n: any, idx: number) => (
+              <li key={idx} className="py-2.5 first:pt-0 last:pb-0 break-inside-avoid">
+                <div className="flex items-baseline gap-2 flex-wrap">
+                  <span className="text-xs font-semibold text-slate-500 tabular-nums">
+                    {ruDate(n.date)}
+                  </span>
+                  <span className="text-xs font-bold text-slate-900">{n.title}</span>
+                </div>
+                {n.summary && (
+                  <p className="mt-1 text-xs text-slate-800 leading-relaxed whitespace-pre-line">
+                    {n.summary}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Biomarkers Table */}
+      <div className="mb-6 p-4 rounded-xl border border-slate-200">
+        <div className="flex items-start justify-between gap-3 flex-wrap mb-2">
+          <h2 className="text-sm font-bold text-slate-900">
+            Лабораторные показатели и динамика (нормализованные единицы)
+          </h2>
+          {biomarkers.length > 0 && (
+            <div
+              className={`text-xs font-bold px-2.5 py-1 rounded-lg border-2 ${
+                abnormalCount > 0
+                  ? "border-rose-700 bg-rose-50 text-rose-800"
+                  : "border-emerald-700 bg-emerald-50 text-emerald-800"
+              }`}
+            >
+              {abnormalCount > 0
+                ? `Вне референса: ${abnormalCount} из ${biomarkers.length}`
+                : `Все ${biomarkers.length} в пределах референса`}
+            </div>
+          )}
+        </div>
+        {biomarkers.length ? (
+          <>
+            <table className="w-full text-xs text-left">
+              <thead>
+                <tr className="border-b border-slate-200 text-slate-500">
+                  <th className="py-1.5 pl-2">Показатель</th>
+                  <th className="py-1.5">Последнее значение</th>
+                  <th className="py-1.5">Референс</th>
+                  <th className="py-1.5">Динамика по датам</th>
+                </tr>
+              </thead>
+              <tbody>
+                {biomarkers.map((b: any) => {
+                  const dev = DEVIATION[b.status as string];
+                  return (
+                    <tr
+                      key={b.code}
+                      className={
+                        dev
+                          ? "lab-abnormal border-b border-rose-200 bg-rose-100 text-rose-950"
+                          : "border-b border-slate-100"
+                      }
+                    >
+                      <td
+                        className={`py-1.5 pl-2 ${
+                          dev ? "border-l-4 border-rose-700 font-bold" : "border-l-4 border-transparent"
+                        }`}
+                      >
+                        {b.name}
+                      </td>
+                      <td className="py-1.5">
+                        <span className={dev ? "font-bold text-rose-800" : ""}>
+                          {b.latest_value} {b.unit}
+                        </span>
+                        {dev && (
+                          <span className="ml-1.5 inline-block whitespace-nowrap rounded border border-rose-800 bg-white px-1.5 py-px text-[11px] font-bold text-rose-800">
+                            {dev}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-1.5">{b.ref_range || "—"}</td>
+                      <td className={`py-1.5 ${dev ? "text-rose-900" : "text-slate-600"}`}>
+                        {b.trend}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            {abnormalCount > 0 && (
+              <p className="mt-2 text-[11px] text-slate-500">
+                Показатели вне референса выделены и стоят в начале таблицы: ↑ выше нормы, ↓ ниже нормы, ≠ качественное отклонение.
+              </p>
+            )}
+          </>
+        ) : (
+          <p className="text-xs text-slate-500">
+            Лабораторные бланки ещё не загружены.
+          </p>
+        )}
+      </div>
+
+      <footer className="border-t border-slate-200 pt-3 text-[11px] text-slate-500 flex items-center justify-between flex-wrap gap-2">
+        <span>
+          Сводка сформирована автоматически из загруженных бланков пациента в сервисе{" "}
+          <b>{APP_NAME}</b>.
+        </span>
+        {expiresAt && (
+          <span>Доступ по ссылке истекает: {new Date(expiresAt).toLocaleString("ru-RU")}</span>
+        )}
+      </footer>
+    </div>
+  );
+}

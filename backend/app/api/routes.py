@@ -9,12 +9,13 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from sqlalchemy.orm import Session
 
 from app.core import rate_limit
-from app.core.auth import ensure_owner, get_current_account
+from app.core.auth import ensure_owner, get_current_account, get_optional_session
 from app.core.config import mask_api_key, save_runtime_llm_config, settings
 from app.core.security import require_admin
 from app.db.database import get_db
 from app.db.models import (
     Account,
+    AuthSession,
     BiomarkerObservation,
     ConsiliumSession,
     DoctorShareLink,
@@ -55,7 +56,9 @@ from app.services.document_kind import (
     LAB_REPORT,
     classify_document,
     detect_study_label,
+    display_title,
     extract_conclusion,
+    study_title,
 )
 from app.services.lab_parser import (
     build_patient_snapshot,
@@ -132,10 +135,10 @@ def _doc_to_out(doc: MedicalDocument) -> DocumentOut:
         for b in doc.biomarkers
     ]
     study_label = detect_study_label(doc.scrubbed_text, doc.title) if doc.doc_type == IMAGING else None
-    title = doc.title
-    if looks_like_filename(title):
-        # Старые документы: заголовок был именем файла (в нём бывает фамилия)
-        title = auto_title(doc.doc_type, [b.display_name for b in doc.biomarkers], study_label)
+    # Старые документы: заголовок был именем файла (в нём бывает фамилия) или голым «МРТ»
+    title = display_title(
+        doc.doc_type, doc.title, doc.scrubbed_text or "", [b.display_name for b in doc.biomarkers]
+    )
     return DocumentOut(
         id=doc.id,
         title=title,
@@ -309,6 +312,9 @@ def _ingest_scrubbed_document(
             [b.display_name for b in sorted(parsed_bios, key=lambda x: x.value_text is not None)],
             detect_study_label(scrub_text, title) if doc_type == IMAGING else None,
         )
+        if doc_type == IMAGING:
+            # «МРТ пояснично-крестцового отдела позвоночника», а не просто «МРТ»
+            title = study_title(scrub_text) or title
 
     doc = MedicalDocument(
         account_id=account.id,
@@ -602,37 +608,21 @@ def create_doctor_share_link(
     )
 
 
-@router.get("/doctor-share/{token}")
-def read_doctor_view(token: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def _aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _doctor_sheet_payload(db: Session, account: Account) -> dict[str, Any]:
     """
-    Возвращает одностраничную клиническую выжимку для очного врача / бригады скорой.
+    Одностраничная клиническая выжимка для очного врача / бригады скорой.
     СТРОГОЕ ЮРИДИЧЕСКОЕ ТРЕБОВАНИЕ (Письмо Росздравнадзора № 02И-297/20):
     здесь НИКОГДА не выводятся гипотезы или советы ИИ-консилиума — только объективные
     факты из личного архива пациента (хроника, аллергии, лекарства, динамика анализов).
     """
-    link = db.query(DoctorShareLink).filter(DoctorShareLink.token == token).first()
-    if not link or link.revoked:
-        raise HTTPException(status_code=404, detail="Ссылка недействительна или отозвана пациентом")
-
-    now = datetime.now(timezone.utc)
-    exp = link.expires_at if link.expires_at.tzinfo else link.expires_at.replace(tzinfo=timezone.utc)
-    if exp < now:
-        raise HTTPException(status_code=410, detail="Срок действия временной ссылки истёк")
-
-    account = db.query(Account).filter(Account.id == link.account_id).first()
-    if not account:
-        raise HTTPException(status_code=404, detail="Профиль не найден")
-
-    link.views_count += 1
-    db.commit()
-
     # Пересобираем сводку при открытии: врач видит актуальные анализы в текущем формате чисел
     account = _refresh_account_snapshot(db, account)
     snapshot = account.snapshot_json or {}
     return {
-        "mode": link.mode,
-        "expires_at": exp.isoformat(),
-        "views_count": link.views_count,
         "legal_notice": (
             "Структурированная выписка из личного архива документов пациента (со слов и бланков пациента). "
             "Не содержит автоматических диагностических заключений ИИ."
@@ -654,7 +644,75 @@ def read_doctor_view(token: str, db: Session = Depends(get_db)) -> dict[str, Any
         },
         "abnormal_biomarker_trends": snapshot.get("abnormal_biomarker_trends", []),
         "all_latest_biomarkers": snapshot.get("all_latest_biomarkers", []),
-        "recent_clinical_notes": snapshot.get("recent_clinical_notes", []),
+        # Исследования и выписки: до 15 самых свежих по дате исследования
+        "recent_clinical_notes": snapshot.get("doctor_sheet_notes", snapshot.get("recent_clinical_notes", [])),
+    }
+
+
+@router.get("/doctor-share")
+def list_doctor_share_links(
+    db: Session = Depends(get_db),
+    account: Account = Depends(get_current_account),
+) -> list[dict[str, Any]]:
+    """Действующие ссылки владельца: чтобы их было видно и можно было отключить после перезагрузки."""
+    now = datetime.now(timezone.utc)
+    links = (
+        db.query(DoctorShareLink)
+        .filter(DoctorShareLink.account_id == account.id, DoctorShareLink.revoked.is_(False))
+        .order_by(DoctorShareLink.created_at.desc())
+        .all()
+    )
+    return [
+        {
+            "token": link.token,
+            "mode": link.mode,
+            "expires_at": _aware(link.expires_at).isoformat(),
+            "views_count": link.views_count,
+            "share_path": f"/doctor/{link.token}",
+        }
+        for link in links
+        if _aware(link.expires_at) > now
+    ]
+
+
+@router.get("/doctor-sheet")
+def read_own_doctor_sheet(
+    db: Session = Depends(get_db),
+    account: Account = Depends(get_current_account),
+) -> dict[str, Any]:
+    """Лист для врача самому владельцу: показать с экрана или распечатать без публичной ссылки."""
+    return _doctor_sheet_payload(db, account)
+
+
+@router.get("/doctor-share/{token}")
+def read_doctor_view(
+    token: str,
+    db: Session = Depends(get_db),
+    session: AuthSession | None = Depends(get_optional_session),
+) -> dict[str, Any]:
+    """Лист для врача по временной ссылке (без входа)."""
+    link = db.query(DoctorShareLink).filter(DoctorShareLink.token == token).first()
+    if not link or link.revoked:
+        raise HTTPException(status_code=404, detail="Ссылка недействительна или отозвана пациентом")
+
+    exp = _aware(link.expires_at)
+    if exp < datetime.now(timezone.utc):
+        raise HTTPException(status_code=410, detail="Срок действия временной ссылки истёк")
+
+    account = db.query(Account).filter(Account.id == link.account_id).first()
+    if not account:
+        raise HTTPException(status_code=404, detail="Профиль не найден")
+
+    # Просмотры самого владельца не считаются просмотрами врача.
+    if session is None or session.account_id != link.account_id:
+        link.views_count += 1
+        db.commit()
+
+    return {
+        "mode": link.mode,
+        "expires_at": exp.isoformat(),
+        "views_count": link.views_count,
+        **_doctor_sheet_payload(db, account),
     }
 
 

@@ -15,7 +15,9 @@ from app.services.document_kind import (
     LAB_REPORT,
     classify_document,
     detect_study_label,
+    display_title,
     extract_conclusion,
+    study_title,
 )
 from app.services.lab_parser import parse_lab_biomarkers
 
@@ -150,3 +152,56 @@ def test_ingest_text_auto_detects_imaging_and_lab(api_client):
     assert lab["doc_type"] == LAB_REPORT
     assert lab["study_label"] is None
     assert len(lab["biomarkers"]) >= 2
+
+
+MRI_LUMBAR = """Европейский диагностический центр
+МРТ пояснично-крестцового отдела позвоночника
+Дата исследования: 30.09.2026
+Описание: на серии МР-томограмм поясничный лордоз сглажен.
+Заключение: МР-картина дегенеративно-дистрофических изменений, протрузия диска L4-L5.
+Рекомендована консультация невролога.
+"""
+
+
+def test_study_title_adds_body_area():
+    assert study_title(MRI_LUMBAR) == "МРТ пояснично-крестцового отдела позвоночника"
+    assert study_title("Ультразвуковое исследование органов брюшной полости от 12.03.2026") == (
+        "УЗИ органов брюшной полости"
+    )
+    assert study_title("Компьютерная томография органов грудной клетки на аппарате X") == (
+        "КТ органов грудной клетки"
+    )
+    assert study_title("Область исследования: коленный сустав (правый)\nМРТ") == "МРТ: коленный сустав"
+    # области нет — остаётся короткая подпись, без мусора
+    assert study_title("МРТ: заключение без патологии") == "МРТ"
+    assert study_title("ЭКГ: ритм синусовый") == "ЭКГ"
+
+
+def test_display_title_upgrades_bare_label_but_keeps_user_title():
+    assert display_title(IMAGING, "МРТ", MRI_LUMBAR) == "МРТ пояснично-крестцового отдела позвоночника"
+    assert display_title(IMAGING, "Моё МРТ спины", MRI_LUMBAR) == "Моё МРТ спины"
+    assert display_title(DISCHARGE, "scan.pdf", "текст") == "Выписка"
+
+
+def test_doctor_sheet_shows_studies_newest_first(api_client):
+    client, headers, _ = api_client
+    client.post("/api/v1/documents/ingest-text", headers=headers, json={"raw_text": MRI_LUMBAR})
+    client.post(
+        "/api/v1/documents/ingest-text",
+        headers=headers,
+        json={"raw_text": ULTRASOUND, "doc_date": "2026-11-01"},
+    )
+    for i in range(16):
+        client.post(
+            "/api/v1/documents/ingest-text",
+            headers=headers,
+            json={"raw_text": ULTRASOUND, "doc_date": f"2020-01-{i + 1:02d}"},
+        )
+    sheet = client.get("/api/v1/doctor-sheet", headers=headers).json()
+    notes = sheet["recent_clinical_notes"]
+    assert len(notes) == 15
+    dates = [n["date"] for n in notes]
+    assert dates == sorted(dates, reverse=True)
+    mri = next(n for n in notes if n["title"].startswith("МРТ"))
+    assert mri["title"] == "МРТ пояснично-крестцового отдела позвоночника"
+    assert "протрузия диска" in mri["summary"]

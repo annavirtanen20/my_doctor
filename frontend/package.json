@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "next": "^15.1.11",
+    "qrcode-generator": "^2.0.4",
     "react": "^19.0.3",
     "react-dom": "^19.0.3"
   },

@@ -743,7 +743,7 @@ def build_patient_snapshot(account: Any, biomarkers: list[Any], documents: list[
     Формирует сжатый клинический срез пациента (Patient State Snapshot < 1500 токенов),
     чтобы ИИ-консилиум видел всю историю в динамике без пересылки десятков сырых PDF.
     """
-    from app.services.document_kind import auto_title, looks_like_filename
+    from app.services.document_kind import display_title
 
     by_code: dict[str, list[Any]] = {}
     for b in sorted(biomarkers, key=lambda x: x.observed_date):
@@ -803,20 +803,26 @@ def build_patient_snapshot(account: Any, biomarkers: list[Any], documents: list[
         if status in ABNORMAL_STATUSES:
             abnormal_trends.append(entry)
 
-    recent_docs_notes = [
+    # МРТ, УЗИ, выписки (и бланки без показателей): самые свежие по дате исследования.
+    clinical_notes = [
         {
             "date": d.doc_date,
             "type": d.doc_type,
-            "title": (
-                auto_title(d.doc_type, [b.display_name for b in d.biomarkers])
-                if looks_like_filename(d.title)
-                else d.title
+            "title": display_title(
+                d.doc_type, d.title, d.scrubbed_text or "", [b.display_name for b in d.biomarkers]
             ),
             "summary": (d.clinical_summary or d.scrubbed_text[:280]).strip()[:600],
         }
-        for d in sorted(documents, key=lambda x: x.doc_date, reverse=True)
+        for d in sorted(
+            documents,
+            key=lambda x: (x.doc_date or "", x.created_at.isoformat() if x.created_at else ""),
+            reverse=True,
+        )
         if d.doc_type != "lab_report" or not d.biomarkers
-    ][:5]
+    ]
+    # Консилиуму хватает пяти (экономим контекст), на листе врача — до пятнадцати.
+    recent_docs_notes = clinical_notes[:5]
+    doctor_sheet_notes = clinical_notes[:15]
 
     return {
         "sex": normalize_sex(account.sex) or "unknown",
@@ -831,4 +837,5 @@ def build_patient_snapshot(account: Any, biomarkers: list[Any], documents: list[
         "abnormal_biomarker_trends": abnormal_trends,
         "all_latest_biomarkers": latest_biomarkers,
         "recent_clinical_notes": recent_docs_notes,
+        "doctor_sheet_notes": doctor_sheet_notes,
     }
