@@ -306,7 +306,7 @@ def _ingest_scrubbed_document(
     ):
         title = auto_title(
             doc_type,
-            [b.display_name for b in parsed_bios],
+            [b.display_name for b in sorted(parsed_bios, key=lambda x: x.value_text is not None)],
             detect_study_label(scrub_text, title) if doc_type == IMAGING else None,
         )
 
@@ -458,6 +458,28 @@ def list_documents(
         .all()
     )
     return [_doc_to_out(d) for d in docs]
+
+
+@router.delete("/documents/{document_id}")
+def delete_document(
+    document_id: str,
+    db: Session = Depends(get_db),
+    account: Account = Depends(get_current_account),
+) -> dict[str, Any]:
+    """Удаляет документ вместе с его показателями (только свой)."""
+    doc = (
+        db.query(MedicalDocument)
+        .filter(MedicalDocument.id == document_id, MedicalDocument.account_id == account.id)
+        .first()
+    )
+    if not doc:
+        raise HTTPException(status_code=404, detail="Документ не найден")
+    removed = len(doc.biomarkers)
+    db.delete(doc)  # показатели удаляются каскадом (cascade="all, delete-orphan")
+    db.commit()
+    # Срез для консилиума и листа врача пересобираем без удалённого документа
+    _refresh_account_snapshot(db, account)
+    return {"deleted": True, "biomarkers_removed": removed}
 
 
 @router.post("/documents/{document_id}/confirm", response_model=DocumentOut)

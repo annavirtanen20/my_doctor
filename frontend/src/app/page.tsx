@@ -314,6 +314,20 @@ export default function HomePage() {
     }
   }
 
+  async function handleDeleteDocument(doc: MedicalDoc) {
+    const what = doc.biomarkers.length
+      ? `Удалить «${doc.title}» и ${doc.biomarkers.length} показателей из него? Это нельзя отменить.`
+      : `Удалить «${doc.title}»? Это нельзя отменить.`;
+    if (!window.confirm(what)) return;
+    try {
+      await apiFetch(`/documents/${doc.id}`, { method: "DELETE" });
+      showToast("ok", "Документ удалён.");
+      await refreshAll(accountId);
+    } catch (err) {
+      showToast("err", apiErrorMessage(err, "Не получилось удалить документ. Попробуйте ещё раз."));
+    }
+  }
+
   async function handleConfirmBiomarker(docId: string, biomarkerId: string) {
     try {
       await apiFetch(`/documents/${docId}/confirm`, {
@@ -746,10 +760,22 @@ export default function HomePage() {
                           )}
                           <span className="text-xs text-slate-500">{doc.doc_date}</span>
                         </div>
-                        <span className="inline-flex items-center gap-1 text-xs bg-emerald-50 text-emerald-800 border border-emerald-200 px-2.5 py-0.5 rounded-full font-semibold">
-                          <ShieldCheckIcon className="w-3.5 h-3.5" />
-                          Личные данные скрыты
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="inline-flex items-center gap-1 text-xs bg-emerald-50 text-emerald-800 border border-emerald-200 px-2.5 py-0.5 rounded-full font-semibold">
+                            <ShieldCheckIcon className="w-3.5 h-3.5" />
+                            Личные данные скрыты
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteDocument(doc)}
+                            aria-label={`Удалить документ ${doc.title}`}
+                            title="Удалить документ"
+                            className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg text-slate-500 hover:text-rose-700 hover:bg-rose-50 transition"
+                          >
+                            <TrashIcon className="w-3.5 h-3.5" />
+                            Удалить
+                          </button>
+                        </div>
                       </div>
 
                       {isConclusionDoc(doc) && doc.clinical_summary && (

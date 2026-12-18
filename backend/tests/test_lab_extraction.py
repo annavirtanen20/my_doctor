@@ -167,3 +167,33 @@ def test_upload_shows_qualitative_and_one_sided():
     assert by["ALT"]["ref_high"] == 33 and by["ALT"]["ref_low"] is None
     assert by["HIV"]["points"][-1]["status"] == "normal"
     assert by["GLUCOSE"]["points"][-1]["status"] == "high"
+
+
+def test_delete_document_removes_biomarkers_and_only_own():
+    from fastapi.testclient import TestClient
+
+    from app.db.database import Base, engine
+    from app.main import app
+
+    Base.metadata.create_all(bind=engine)
+    client = TestClient(app)
+
+    def user():
+        return {"Authorization": f"Bearer {client.post('/api/v1/auth/anonymous', json={}).json()['token']}"}
+
+    owner, stranger = user(), user()
+    doc = client.post(
+        "/api/v1/documents/upload",
+        files={"file": ("blank.txt", FIXTURE.encode("utf-8"), "text/plain")},
+        headers=owner,
+    ).json()
+    acc = client.get("/api/v1/auth/me", headers=owner).json()["account_id"]
+
+    # Чужой документ удалить нельзя
+    assert client.delete(f"/api/v1/documents/{doc['id']}", headers=stranger).status_code == 404
+
+    r = client.delete(f"/api/v1/documents/{doc['id']}", headers=owner)
+    assert r.status_code == 200 and r.json()["biomarkers_removed"] == len(doc["biomarkers"])
+    assert client.get(f"/api/v1/documents/{acc}", headers=owner).json() == []
+    assert client.get(f"/api/v1/biomarkers/{acc}/trends", headers=owner).json()["series"] == []
+    assert client.delete(f"/api/v1/documents/{doc['id']}", headers=owner).status_code == 404
