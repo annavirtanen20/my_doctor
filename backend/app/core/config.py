@@ -35,6 +35,12 @@ class Settings(BaseSettings):
     # Через сколько секунд простоя выгружать модель из памяти (0 — держать всегда)
     speech_idle_unload_seconds: int = 600
 
+    # Локальная модель поиска ПДн (контейнер pii, см. pii/). Пусто — модель не используется
+    # (тесты, разработка без docker); тогда работают только правила.
+    # Если адрес задан, а сервис не ответил, текст наружу не уходит (PiiServiceUnavailable).
+    pii_ner_url: str = ""
+    pii_ner_timeout_seconds: float = 60.0
+
     # OpenRouter vendor-agnostic gateway
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"

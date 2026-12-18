@@ -371,7 +371,8 @@ async def generate_interview_questions(
     if rf is not None:
         return {"red_flag_triggered": True, "red_flag": rf, "questions": []}
 
-    clean_payload = assert_outbound_payload_has_no_pii(
+    clean_payload = await asyncio.to_thread(
+        assert_outbound_payload_has_no_pii,
         json.dumps(
             {
                 "complaints": complaints,
@@ -379,7 +380,7 @@ async def generate_interview_questions(
                 **_attachments_case_fields(documents, len(images_base64 or [])),
             },
             ensure_ascii=False,
-        )
+        ),
     )
 
     if settings.openrouter_api_key:
@@ -775,7 +776,9 @@ async def run_blind_consilium(
         **_attachments_case_fields(documents, len(images_base64 or [])),
     }
     # Шлюз анонимизации перед внешним миром
-    scrubbed_case_str = assert_outbound_payload_has_no_pii(json.dumps(raw_case, ensure_ascii=False))
+    scrubbed_case_str = await asyncio.to_thread(
+        assert_outbound_payload_has_no_pii, json.dumps(raw_case, ensure_ascii=False)
+    )
     anonymized_case = json.loads(scrubbed_case_str)
 
     # Демо-режим, если пользователь ещё не вставил OPENROUTER_API_KEY

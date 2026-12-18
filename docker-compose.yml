@@ -41,13 +41,37 @@ services:
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      # Локальная модель поиска ПДн (сервис pii ниже). Если не отвечает — текст наружу не уходит
+      PII_NER_URL: http://pii:8000
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8100}:8000"
     volumes:
       - backend_data:/app/data
+    networks:
+      - default
+      - pii_net
     depends_on:
       db:
         condition: service_healthy
+      pii:
+        condition: service_healthy
+
+  # Поиск персональных данных в тексте бланков: rubert-base-pii-ner на процессоре.
+  # Модель внутри образа; сеть pii_net закрыта наружу, портов на хосте нет.
+  pii:
+    build:
+      context: ./pii
+      dockerfile: Dockerfile
+    container_name: medvault_pii
+    restart: unless-stopped
+    environment:
+      PII_THREADS: "4"
+    networks:
+      - pii_net
+    mem_limit: 1536m
+    read_only: true
+    tmpfs:
+      - /tmp
 
   frontend:
     build:
@@ -65,6 +89,11 @@ services:
       - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"
     depends_on:
       - backend
+
+networks:
+  # internal: из этой сети нет выхода в интернет
+  pii_net:
+    internal: true
 
 volumes:
   pgdata:

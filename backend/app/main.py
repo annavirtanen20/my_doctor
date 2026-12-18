@@ -1,13 +1,15 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.auth_routes import router as auth_router
 from app.api.routes import router as api_router
 from app.core.config import allowed_cors_origins, is_local_dev, settings
 from app.db.database import init_db
 from app.services import speech
+from app.services.pii_ner import PiiServiceUnavailable
 
 
 @asynccontextmanager
@@ -37,6 +39,17 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+
+@app.exception_handler(PiiServiceUnavailable)
+async def _pii_unavailable(_request: Request, _exc: PiiServiceUnavailable) -> JSONResponse:
+    # Модель поиска ПДн не ответила: текст никуда не отправляем и не сохраняем
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Защита персональных данных сейчас перезапускается. Попробуйте через минуту."},
+    )
+
 
 app.include_router(api_router, prefix="/api/v1")
 app.include_router(auth_router, prefix="/api/v1")

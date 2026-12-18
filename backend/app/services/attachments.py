@@ -22,7 +22,8 @@ import re
 
 from app.core.config import is_local_dev
 from app.services.ocr import ocr_available, ocr_image_bytes
-from app.services.pii_scrubber import scrub_pdf_bytes_in_memory, scrub_text_pii
+from app.services.pii_ner import PiiServiceUnavailable
+from app.services.pii_scrubber import scrub_document_text, scrub_pdf_bytes_in_memory
 
 # Фото считается снимком документа, если OCR нашёл в нём столько слов (от 3 букв).
 # На фото сыпи или горла OCR находит 0–3 «слова» мусора, на бланке — десятки.
@@ -144,7 +145,7 @@ def prepare_attachment(filename: str, content_type: str | None, raw: bytes) -> d
         # Поэтому моделям уходит только распознанный и очищенный текст, без самой картинки.
         doc_text = _photo_document_text(base64.b64decode(img.data_base64))
         if doc_text is not None:
-            scrub = scrub_text_pii(doc_text)
+            scrub = scrub_document_text(doc_text)
             text = scrub.scrubbed_text.strip()
             return {
                 "kind": "document",
@@ -167,10 +168,12 @@ def prepare_attachment(filename: str, content_type: str | None, raw: bytes) -> d
     if kind == "pdf":
         try:
             _clean, scrub = scrub_pdf_bytes_in_memory(raw)
+        except PiiServiceUnavailable:
+            raise
         except Exception as exc:
             raise AttachmentError("Не получилось прочитать PDF") from exc
     else:
-        scrub = scrub_text_pii(raw.decode("utf-8", errors="replace"))
+        scrub = scrub_document_text(raw.decode("utf-8", errors="replace"))
 
     text = scrub.scrubbed_text.strip()
     if not text:

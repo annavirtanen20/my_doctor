@@ -67,8 +67,10 @@ from app.services.lab_parser import (
     status_for_value,
 )
 from app.services.ocr import ocr_available
+from app.services.pii_ner import PiiServiceUnavailable
 from app.services.profile_fields import normalize_blood_type, normalize_sex
 from app.services.pii_scrubber import (
+    scrub_document_text,
     scrub_image_document_in_memory,
     scrub_pdf_bytes_in_memory,
     scrub_text_pii,
@@ -353,7 +355,7 @@ def ingest_text_document(
     ensure_owner(payload.account_id, account)
     rate_limit.enforce("upload", request, account.id)
 
-    scrub = scrub_text_pii(payload.raw_text)
+    scrub = scrub_document_text(payload.raw_text)
     doc = _ingest_scrubbed_document(
         db=db,
         account=account,
@@ -393,6 +395,8 @@ async def upload_document_file(
         try:
             # OCR и разбор PDF занимают секунды: в отдельном потоке, чтобы сервер отвечал остальным
             _clean_pdf_bytes, scrub = await asyncio.to_thread(scrub_pdf_bytes_in_memory, raw_bytes)
+        except PiiServiceUnavailable:
+            raise
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Не удалось прочитать PDF-файл: {exc}") from exc
     elif ctype.startswith("image/") or filename.lower().endswith(IMAGE_EXTENSIONS):
@@ -408,7 +412,7 @@ async def upload_document_file(
             decoded_text = raw_bytes.decode("utf-8", errors="replace")
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Неподдерживаемый формат файла: {exc}") from exc
-        scrub = scrub_text_pii(decoded_text)
+        scrub = await asyncio.to_thread(scrub_document_text, decoded_text)
 
     if not scrub.scrubbed_text.strip():
         raise HTTPException(
@@ -697,7 +701,7 @@ def _split_attachments(
             documents.append(
                 {
                     "name": name,
-                    "text": scrub_text_pii(item.text).scrubbed_text[:MAX_DOC_TEXT_CHARS],
+                    "text": scrub_document_text(item.text).scrubbed_text[:MAX_DOC_TEXT_CHARS],
                 }
             )
     return documents, images
@@ -714,7 +718,7 @@ async def consilium_interview(
     if not check_red_flags(payload.complaints):
         rate_limit.enforce("interview", request, account.id)
     snapshot = account.snapshot_json or {}
-    documents, images = _split_attachments(payload.attachments)
+    documents, images = await asyncio.to_thread(_split_attachments, payload.attachments)
     res = await generate_interview_questions(
         payload.complaints, snapshot, documents=documents, images_base64=images
     )
@@ -737,7 +741,7 @@ async def consilium_execute(
         account = _refresh_account_snapshot(db, account)
 
     snapshot = account.snapshot_json or {}
-    documents, images = _split_attachments(payload.attachments)
+    documents, images = await asyncio.to_thread(_split_attachments, payload.attachments)
     try:
         result = await run_blind_consilium(
             complaints=payload.complaints,

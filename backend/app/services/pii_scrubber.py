@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 import re
 import pymupdf as fitz
 
+from app.services import pii_ner
 from app.services.ocr import MAX_OCR_PAGES, ocr_image_bytes, ocr_pdf_page, page_needs_ocr
 
 
@@ -184,9 +185,10 @@ PII_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
         "street_address",
         re.compile(
             # «ул. Ленина 5 кв 3», «на улице Мира, д. 12» — улица с заглавной буквы и номер дома
-            r"(?i:ул\.|улиц[аеуы]|пр-т|просп(?:ект|\.)|пер\.|переул(?:ок|ке)|бул\.|бульвар[ае]?|шоссе|наб\.|набережн(?:ая|ой))\s*"
+            # «ул Садовая» без точки — так пишут в табличных бланках
+            r"(?<![\wА-Яа-яЁё])(?i:ул\.?(?=\s)|ул\.|улиц[аеуы]|пр-т|просп(?:ект|\.)|пер\.|переул(?:ок|ке)|бул\.|бульвар[ае]?|шоссе|наб\.|набережн(?:ая|ой))\s*"
             r"[А-ЯЁ0-9][А-Яа-яЁё0-9\-.]*(?:\s+[А-ЯЁ][а-яё\-]+)?"
-            r"(?:[\s,]*(?i:д\.?|дом|корп\.?|к\.|стр\.?|кв\.?|квартир[аеы])?\s*\d+[а-яА-Я]?(?:[/\-]\d+)?){1,3}"
+            r"(?:[\s,]*(?i:д\.?|дом|корп\.?|к\.?|стр\.?|кв\.?|квартир[аеы])?\s*\d+[а-яА-Я]?(?:[/\-]\d+)?){1,4}"
         ),
         "[АДРЕС СКРЫТ]",
     ),
@@ -251,6 +253,134 @@ def scrub_text_pii(raw_text: str) -> ScrubResult:
     )
 
 
+# === Бланк-таблица: подпись на одной строке, значение — на следующей ===
+# «Фамилия пациента\nПетренко», «Дата рождения пациента\n14.06.1975», «№ заказа\n555666777».
+# Так текст выходит из PDF табличных бланков (Гемотест и др.), и шаблоны «Подпись: значение» его не видят.
+_L_NAME = r"Пациент(?:ка)?|Ф\.?\s*И\.?\s*О\.?(?:\s*пациента)?|Фамилия(?:,?\s*имя(?:,?\s*отчество)?)?(?:\s*пациента)?|Имя(?:\s*пациента)?|Отчество(?:\s*пациента)?|Направляющий\s+врач|Лечащий\s+врач|Заказчик|Плательщик"
+_L_BIRTH = r"Дата\s+рождения(?:\s*пациента)?|Д\.\s*р\.?|Год\s+рождения"
+_L_ADDRESS = r"Адрес(?:\s*пациента|\s*проживания|\s*регистрации)?"
+_L_ORDER = r"(?:№|Номер)\s*заказа|ИНЗ|Штрих-?код|(?:№|Номер)\s*(?:пробы|направления|заявки)"
+_L_DOC = r"(?:№|Номер)\s*(?:страхового\s+)?полиса|Полис(?:\s*ОМС|\s*ДМС)?|СНИЛС|Паспорт|ИНН|(?:№|Номер)\s*(?:истории\s+болезни|медицинской\s+карты|карты)(?:\s*пациента)?|Медицинская\s+карта(?:\s*№)?"
+_L_CONTACT = r"Телефон(?:\s*пациента)?|Тел\.?|E-?mail|Эл\.?\s*почта|Электронная\s+почта"
+
+_LABEL_LINE_RULES: list[tuple[str, re.Pattern[str], str]] = [
+    (kind, re.compile(r"^\s*(?:" + pat + r")\s*[:№]?\s*$", re.IGNORECASE), placeholder)
+    for kind, pat, placeholder in (
+        ("label_birth_date", _L_BIRTH, ""),  # особый случай: оставляем год
+        ("label_fio", _L_NAME, "[ФИО СКРЫТО]"),
+        ("label_address", _L_ADDRESS, "[АДРЕС СКРЫТ]"),
+        ("label_order_id", _L_ORDER, "[НОМЕР СКРЫТ]"),  # «ЗАКАЗА СКРЫТ» снова поймал бы шаблон заказа
+        ("label_document", _L_DOC, "[НОМЕР ДОКУМЕНТА СКРЫТ]"),
+        ("label_contact", _L_CONTACT, "[КОНТАКТ СКРЫТ]"),
+    )
+]
+# Продолжение подписи, перенесённое на свою строку: «Номер истории болезни\nпациента»
+_LABEL_TAIL = re.compile(r"^\s*(?:пациента|пациентки|больного|больной)\s*:?\s*$", re.IGNORECASE)
+_DATE_WITH_YEAR = re.compile(r"\b\d{1,2}[./\-]\d{1,2}[./\-]((?:19|20)\d{2})\b")
+_LONG_NUMBER = re.compile(r"\d[\d\s\-]{4,}\d")
+_MAX_VALUE_LINE = 160
+# Слова заголовков таблицы: такая строка — следующая подпись, а не ФИО
+_HEADER_WORDS = re.compile(
+    r"пациент|дата|номер|№|пол\b|отделени|палат|диагноз|исследовани|результат|значени|направлени|регистрац",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_value(kind: str, value: str) -> bool:
+    v = value.strip()
+    if not v or v in ("-", "—", "–") or len(v) > _MAX_VALUE_LINE or _label_kind(value):
+        return False
+    if kind in ("label_order_id", "label_document", "label_contact", "label_address", "label_birth_date"):
+        # номер, телефон, дом, дата — без цифр это не значение (разве что почта)
+        return bool(re.search(r"\d", v)) or (kind == "label_contact" and "@" in v)
+    # ФИО: с заглавной буквы (или уже скрыто моделью) и не похоже на заголовок столбца
+    return (v[0].isupper() or v.startswith("[")) and not _HEADER_WORDS.search(v)
+
+
+def _label_kind(line: str) -> tuple[str, str] | None:
+    for kind, pattern, placeholder in _LABEL_LINE_RULES:
+        if pattern.match(line):
+            return kind, placeholder
+    return None
+
+
+def _hide_values_under_labels(text: str) -> tuple[str, int, list[str], list[str], int | None]:
+    """Скрывает строку-значение под строкой-подписью. Возвращает
+    (текст, сколько скрыто, виды, исходные фрагменты для вырезания из PDF, год рождения)."""
+    lines = text.split("\n")
+    count = 0
+    kinds: list[str] = []
+    fragments: list[str] = []
+    birth_year: int | None = None
+    i = 0
+    while i < len(lines):
+        found = _label_kind(lines[i])
+        if not found:
+            i += 1
+            continue
+        kind, placeholder = found
+        j = i + 1
+        # Пустые строки и хвост подписи («пациента») пропускаем
+        while j < len(lines) and (not lines[j].strip() or _LABEL_TAIL.match(lines[j])):
+            j += 1
+        if j >= len(lines):
+            break
+        value = lines[j]
+        # Значения нет («№ страхового полиса» без номера): следующая строка — уже другая подпись
+        if not _looks_like_value(kind, value):
+            i += 1
+            continue
+        if kind == "label_birth_date":
+            m = _DATE_WITH_YEAR.search(value)
+            if m:
+                birth_year = int(m.group(1))
+                lines[j] = f"Год рождения: {m.group(1)} [ДЕНЬ И МЕСЯЦ СКРЫТЫ]"
+            elif re.fullmatch(r"\s*(?:19|20)\d{2}\s*(?:г\.?(?:\s*р\.?)?)?\s*", value):
+                i = j + 1  # только год — его оставляем
+                continue
+            else:
+                lines[j] = "[ДАТА РОЖДЕНИЯ СКРЫТА]"
+        else:
+            if kind == "label_fio":
+                m = _DATE_WITH_YEAR.search(value)  # «Иванов И. И. | М | 14.06.1975»
+                if m and birth_year is None:
+                    birth_year = int(m.group(1))
+            lines[j] = placeholder
+        raw_value = value.strip()
+        if "[" not in raw_value and len(raw_value) >= 4:
+            fragments.append(raw_value)
+        fragments.extend(d.group(0) for d in _DATE_WITH_YEAR.finditer(value))
+        fragments.extend(n.group(0).strip() for n in _LONG_NUMBER.finditer(value))
+        count += 1
+        if kind not in kinds:
+            kinds.append(kind)
+        i = j + 1
+    return "\n".join(lines), count, kinds, fragments, birth_year
+
+
+def scrub_document_text(raw_text: str) -> ScrubResult:
+    """
+    Полная очистка текста документа (бланк, выписка, протокол) перед сохранением и отправкой в ИИ:
+      1. локальная модель находит имена, адреса, контакты, номера документов (по исходному тексту:
+         на уже почищенном правилами она ошибается чаще);
+      2. правило «значение под подписью» для табличных бланков;
+      3. прежние шаблоны (даты рождения, телефоны, СНИЛС, номера заказов...).
+    Если модель задана, но не ответила, — PiiServiceUnavailable: такой текст дальше не идёт.
+    """
+    spans = pii_ner.detect(raw_text)
+    text, ner_fragments, ner_kinds = pii_ner.mask(raw_text, spans)
+    text, label_count, label_kinds, label_fragments, label_year = _hide_values_under_labels(text)
+    res = scrub_text_pii(text)
+    res.redacted_count += len(ner_fragments) + label_count
+    res.redacted_types = ner_kinds + [k for k in label_kinds if k not in ner_kinds] + [
+        k for k in res.redacted_types if k not in ner_kinds and k not in label_kinds
+    ]
+    res.matched_spans = ner_fragments + label_fragments + res.matched_spans
+    if res.detected_birth_year is None:
+        res.detected_birth_year = label_year
+    return res
+
+
 def scrub_pdf_bytes_in_memory(pdf_bytes: bytes) -> tuple[bytes, ScrubResult]:
     """
     Открывает PDF исключительно в RAM (без временных файлов на диске),
@@ -272,7 +402,7 @@ def scrub_pdf_bytes_in_memory(pdf_bytes: bytes) -> tuple[bytes, ScrubResult]:
             pages_text.append(text)
         full_raw_text = "\n".join(pages_text)
 
-        scrub_res = scrub_text_pii(full_raw_text)
+        scrub_res = scrub_document_text(full_raw_text)
         scrub_res.ocr_pages = ocr_pages
 
         # Выжигаем найденные фрагменты ПДн непосредственно из векторного/текстового слоя PDF
@@ -300,13 +430,17 @@ def assert_outbound_payload_has_no_pii(text_payload: str) -> str:
     Финальный шлюз безопасности перед отправкой запроса во внешние LLM (OpenRouter):
     повторно прогоняет сериализованный JSON через PII-фильтр.
     """
-    checked = scrub_text_pii(text_payload)
+    # Локальная модель ещё раз ищет имена и адреса (жалоба, уточнения, вложения).
+    # В JSON заменяем только куски внутри строк: через кавычку замена не проходит.
+    spans = pii_ner.detect(text_payload)
+    masked, _fragments, _kinds = pii_ner.mask(text_payload, spans, forbid_chars='"\\')
+    checked = scrub_text_pii(masked)
     return checked.scrubbed_text
 
 
 def scrub_image_document_in_memory(image_bytes: bytes) -> ScrubResult:
     """Фото бланка или выписки: распознаём текст на сервере и чистим его от ПДн."""
     text = ocr_image_bytes(image_bytes)
-    res = scrub_text_pii(text)
+    res = scrub_document_text(text)
     res.ocr_pages = 1 if text.strip() else 0
     return res
