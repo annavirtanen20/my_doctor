@@ -6,6 +6,7 @@ import secrets
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core import rate_limit
@@ -214,6 +215,56 @@ def update_llm_settings(payload: dict[str, Any]) -> dict[str, Any]:
         save_runtime_llm_config(updates)
 
     return get_llm_settings()
+
+
+@router.get("/admin/feedback", dependencies=[Depends(require_admin)])
+def get_admin_feedback(limit: int = 50, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Сводка оценок «Разбор помог?» для админки.
+
+    Только оценка, обезличенный комментарий и дата разбора: без id сессии,
+    аккаунта, жалоб и прочего, по чему можно узнать человека.
+    """
+    limit = max(1, min(limit, 200))
+    rated = ConsiliumSession.user_rating.isnot(None)
+
+    distribution = {str(star): 0 for star in range(1, 6)}
+    for rating, count in (
+        db.query(ConsiliumSession.user_rating, func.count())
+        .filter(rated)
+        .group_by(ConsiliumSession.user_rating)
+        .all()
+    ):
+        if 1 <= int(rating) <= 5:
+            distribution[str(int(rating))] = int(count)
+    total = sum(distribution.values())
+    average = (
+        round(sum(int(star) * n for star, n in distribution.items()) / total, 2) if total else None
+    )
+    sessions_total = db.query(func.count(ConsiliumSession.id)).scalar() or 0
+
+    comment_rows = (
+        db.query(ConsiliumSession.user_rating, ConsiliumSession.user_feedback_note, ConsiliumSession.created_at)
+        .filter(rated, ConsiliumSession.user_feedback_note.isnot(None), ConsiliumSession.user_feedback_note != "")
+        .order_by(ConsiliumSession.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+    comments = [
+        {
+            "rating": int(rating),
+            # Дата без времени: точное время помогает сопоставить отзыв с человеком
+            "date": created_at.date().isoformat() if created_at else None,
+            "note": note,
+        }
+        for rating, note, created_at in comment_rows
+    ]
+    return {
+        "total_ratings": total,
+        "sessions_total": int(sessions_total),
+        "average": average,
+        "distribution": distribution,
+        "comments": comments,
+    }
 
 
 @router.post("/profile", response_model=ProfileResponse)

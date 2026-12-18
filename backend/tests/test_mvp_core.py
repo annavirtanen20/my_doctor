@@ -326,6 +326,49 @@ def test_llm_settings_require_admin_token(monkeypatch):
     security.reset_admin_failures()
 
 
+def test_admin_feedback_summary_is_admin_only_and_anonymous(monkeypatch):
+    from app.core import security
+    from app.core.config import settings
+    from app.db.database import SessionLocal
+    from app.db.models import ConsiliumSession
+
+    security.reset_admin_failures()
+    _, account_id = new_user()
+    with SessionLocal() as db:
+        for rating, note in [(5, "Очень понятно"), (4, None), (2, "Мало конкретики"), (None, None)]:
+            db.add(
+                ConsiliumSession(
+                    account_id=account_id,
+                    complaints="секретная жалоба",
+                    user_rating=rating,
+                    user_feedback_note=note,
+                )
+            )
+        db.commit()
+
+    monkeypatch.setattr(settings, "admin_token", "")
+    assert client.get("/api/v1/admin/feedback").status_code == 503
+
+    token = "test-admin-token-0123456789abcdef"
+    monkeypatch.setattr(settings, "admin_token", token)
+    assert client.get("/api/v1/admin/feedback").status_code == 401
+    assert client.get("/api/v1/admin/feedback", headers={"X-Admin-Token": "wrong"}).status_code == 401
+    security.reset_admin_failures()
+
+    r = client.get("/api/v1/admin/feedback", headers={"X-Admin-Token": token})
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["total_ratings"] == 3
+    assert data["sessions_total"] == 4
+    assert data["average"] == pytest.approx(3.67)
+    assert data["distribution"] == {"1": 0, "2": 1, "3": 0, "4": 1, "5": 1}
+    assert sorted(c["note"] for c in data["comments"]) == ["Мало конкретики", "Очень понятно"]
+    assert set(data["comments"][0]) == {"rating", "date", "note"}
+    # Никаких идентификаторов и текста жалоб в ответе
+    assert account_id not in r.text
+    assert "секретная жалоба" not in r.text
+
+
 def test_self_care_block_has_no_medications_and_safety_defaults():
     from app.services.consilium import DEFAULT_CALL_EMERGENCY_IF, sanitize_self_care
 
