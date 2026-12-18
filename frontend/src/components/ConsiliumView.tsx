@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { apiFetch } from "@/lib/api";
+import { apiErrorMessage, apiFetch } from "@/lib/api";
 import {
   ChevronLeftIcon,
   CopyIcon,
@@ -12,6 +12,7 @@ import {
 import type { RedFlagInfo } from "@/components/EmergencyScreen";
 import { AttachmentBar, useComplaintAttachments } from "@/components/AttachmentPicker";
 import { VoiceInputButton } from "@/components/VoiceInput";
+import { ConsiliumHistory, formatHistoryDate, type HistoryItem } from "@/components/ConsiliumHistory";
 
 interface Props {
   accountId: string;
@@ -23,6 +24,7 @@ interface Props {
 }
 
 type Stage = "input" | "interview" | "loading" | "result";
+type Subject = "self" | "other";
 
 const SYMPTOM_CHIPS = [
   "Болит голова",
@@ -112,6 +114,15 @@ export function ConsiliumView({
   const [feedbackNote, setFeedbackNote] = useState("");
   const [feedbackSaved, setFeedbackSaved] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [subject, setSubject] = useState<Subject>("self");
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [openingId, setOpeningId] = useState<string | null>(null);
+  const [viewingPast, setViewingPast] = useState(false);
+  const [outcomeSaved, setOutcomeSaved] = useState<string | null>(null);
+  const [outcomeDraft, setOutcomeDraft] = useState("");
+  const [outcomeEditing, setOutcomeEditing] = useState(false);
+  const [outcomeBusy, setOutcomeBusy] = useState(false);
+  const [outcomeMsg, setOutcomeMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const att = useComplaintAttachments();
   const topRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -131,6 +142,82 @@ export function ConsiliumView({
     headingRef.current?.focus();
   }, [stage, qIndex]);
 
+  async function loadHistory() {
+    try {
+      setHistory(await apiFetch<HistoryItem[]>("/consilium/history"));
+    } catch {
+      // список прошлых разборов не мешает новому разбору
+    }
+  }
+
+  useEffect(() => {
+    if (accountId) void loadHistory();
+  }, [accountId]);
+
+  // Общая подготовка экрана результата: новый разбор или открытый из «Моих разборов»
+  function showResult(res: any, past: boolean) {
+    setResult(res);
+    setViewingPast(past);
+    setCheckedQuestions({});
+    setRating(res.user_rating || 0);
+    setFeedbackNote("");
+    setFeedbackSaved(!!res.user_rating);
+    setOutcomeSaved(res.outcome_note || null);
+    setOutcomeDraft("");
+    setOutcomeEditing(false);
+    setOutcomeMsg(null);
+    setStage("result");
+  }
+
+  async function openPast(id: string) {
+    setOpeningId(id);
+    setErrorMsg(null);
+    try {
+      showResult(await apiFetch<any>(`/consilium/history/${id}`), true);
+    } catch {
+      setErrorMsg("Не получилось открыть разбор. Попробуйте ещё раз.");
+    } finally {
+      setOpeningId(null);
+    }
+  }
+
+  async function deletePast(id: string) {
+    try {
+      await apiFetch(`/consilium/history/${id}`, { method: "DELETE" });
+      setHistory((prev) => prev.filter((h) => h.session_id !== id));
+    } catch {
+      setErrorMsg("Не получилось удалить разбор. Попробуйте ещё раз.");
+    }
+  }
+
+  async function saveOutcome(note: string) {
+    if (!result?.session_id) return;
+    setOutcomeBusy(true);
+    setOutcomeMsg(null);
+    try {
+      const res = await apiFetch<{ outcome_note: string | null; redacted_count: number }>(
+        `/consilium/history/${result.session_id}/outcome`,
+        { method: "PUT", body: JSON.stringify({ note }) }
+      );
+      setOutcomeSaved(res.outcome_note);
+      setResult((prev: any) => (prev ? { ...prev, outcome_note: res.outcome_note } : prev));
+      setOutcomeEditing(false);
+      setOutcomeMsg({
+        type: "ok",
+        text: !res.outcome_note
+          ? "Запись удалена."
+          : res.redacted_count > 0
+            ? "Сохранено. Имена, телефоны и другие личные данные мы скрыли."
+            : "Сохранено.",
+      });
+      void loadHistory();
+    } catch (err) {
+      setOutcomeMsg({ type: "err", text: apiErrorMessage(err, "Не получилось сохранить. Попробуйте ещё раз.") });
+    } finally {
+      setOutcomeBusy(false);
+    }
+  }
+
   function addChip(label: string) {
     setComplaints((prev) => (prev.trim() ? `${prev.trim()}, ${label.toLowerCase()}` : label));
   }
@@ -147,7 +234,7 @@ export function ConsiliumView({
         questions: string[];
       }>("/consilium/interview", {
         method: "POST",
-        body: JSON.stringify({ account_id: accountId, complaints, attachments: att.ready }),
+        body: JSON.stringify({ account_id: accountId, complaints, attachments: att.ready, subject }),
       });
       if (res.red_flag_triggered && res.red_flag) {
         onRedFlag(res.red_flag);
@@ -181,6 +268,7 @@ export function ConsiliumView({
           complaints,
           clarifications: finalAnswers,
           attachments: att.ready,
+          subject,
         }),
       });
       if (res.red_flag_triggered) {
@@ -188,11 +276,8 @@ export function ConsiliumView({
         setStage("interview");
         return;
       }
-      setResult(res);
-      setCheckedQuestions({});
-      setRating(0);
-      setFeedbackSaved(false);
-      setStage("result");
+      showResult(res, false);
+      void loadHistory();
     } catch {
       setErrorMsg("Разбор не удался. Попробуйте ещё раз через минуту.");
       setStage(questions.length ? "interview" : "input");
@@ -223,6 +308,8 @@ export function ConsiliumView({
     setAnswers({});
     setQIndex(0);
     setResult(null);
+    setViewingPast(false);
+    setSubject("self");
     setErrorMsg(null);
   }
 
@@ -340,6 +427,35 @@ export function ConsiliumView({
               </button>
             ))}
           </div>
+          <fieldset className="flex flex-col gap-2">
+            <legend className="text-base font-semibold text-slate-800 mb-2">Для кого разбор?</legend>
+            <div className="grid grid-cols-2 w-full sm:w-auto sm:self-start rounded-2xl bg-slate-100 p-1" role="radiogroup" aria-label="Для кого разбор">
+              {(
+                [
+                  ["self", "Для меня"],
+                  ["other", "Для другого"],
+                ] as [Subject, string][]
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  role="radio"
+                  aria-checked={subject === value}
+                  onClick={() => setSubject(value)}
+                  className={`min-h-[44px] px-4 rounded-xl text-base font-semibold whitespace-nowrap transition focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${
+                    subject === value ? "bg-white text-teal-800 shadow-sm" : "text-slate-700 hover:text-slate-900"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <p className="text-sm text-slate-600">
+              {subject === "self"
+                ? "Учтём ваши анализы и профиль, разбор сохранится в вашей истории."
+                : "Ваши анализы и профиль не учитываем, в вашу историю разбор не попадёт."}
+            </p>
+          </fieldset>
           {errorBox}
           <div className="flex flex-col sm:flex-row sm:items-center gap-4">
             <button
@@ -394,6 +510,12 @@ export function ConsiliumView({
             </button>
           </div>
         </aside>
+
+        {history.length > 0 && (
+          <div className="lg:col-span-2">
+            <ConsiliumHistory items={history} openingId={openingId} onOpen={openPast} onDelete={deletePast} />
+          </div>
+        )}
       </div>
     );
   }
@@ -553,6 +675,25 @@ export function ConsiliumView({
 
   return (
     <div ref={topRef} className="flex flex-col gap-5 scroll-mt-24">
+      {viewingPast && (
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-2xl bg-slate-100 px-4 py-3">
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-slate-700">
+              Разбор от {formatHistoryDate(result?.created_at)}
+              {result?.subject === "other" ? " · для другого человека" : ""}
+            </p>
+            {result?.complaints && <p className="text-base text-slate-900 break-words line-clamp-2">{result.complaints}</p>}
+          </div>
+          <button
+            type="button"
+            onClick={resetAll}
+            className="shrink-0 self-start sm:self-center min-h-[44px] inline-flex items-center gap-1 text-base font-semibold text-teal-700 hover:text-teal-900"
+          >
+            <ChevronLeftIcon className="w-5 h-5" />
+            К моим разборам
+          </button>
+        </div>
+      )}
       <section className={`rounded-3xl border-2 p-5 sm:p-7 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 ${urgency.box}`}>
         <div className="flex flex-col gap-2">
           <span className={`inline-flex items-center gap-2 text-sm font-bold uppercase tracking-wide ${urgency.textColor}`}>
@@ -746,6 +887,87 @@ export function ConsiliumView({
             </button>
           </section>
 
+          <section
+            aria-labelledby="outcome-heading"
+            className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 flex flex-col gap-3"
+          >
+            <h2 id="outcome-heading" className="text-lg font-bold text-slate-900">
+              Чем закончилось?
+            </h2>
+            {outcomeSaved && !outcomeEditing ? (
+              <>
+                <p className="text-base text-slate-800 whitespace-pre-line break-words">{outcomeSaved}</p>
+                <div className="flex gap-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOutcomeDraft(outcomeSaved);
+                      setOutcomeEditing(true);
+                      setOutcomeMsg(null);
+                    }}
+                    className="min-h-[44px] text-base font-semibold text-teal-700 hover:text-teal-900"
+                  >
+                    Изменить
+                  </button>
+                  <button
+                    type="button"
+                    disabled={outcomeBusy}
+                    onClick={() => void saveOutcome("")}
+                    className="min-h-[44px] text-base font-semibold text-slate-600 hover:text-rose-700"
+                  >
+                    Удалить запись
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="text-sm text-slate-600">
+                  Когда сходите к врачу или станет лучше, запишите, что сказали. Это сохранится в истории и поможет
+                  в следующий раз. Имена врачей, телефоны и адреса мы скроем.
+                </p>
+                <label htmlFor="outcome-note" className="sr-only">
+                  Чем закончилось
+                </label>
+                <textarea
+                  id="outcome-note"
+                  rows={3}
+                  maxLength={2000}
+                  value={outcomeDraft}
+                  onChange={(e) => setOutcomeDraft(e.target.value)}
+                  placeholder="Например: была у терапевта, сказали — мигрень, назначили…"
+                  className="rounded-xl border border-slate-300 px-3 py-2.5 text-base resize-none focus:outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-600/30"
+                />
+                <div className="flex gap-3">
+                  <button
+                    type="button"
+                    disabled={outcomeBusy || !outcomeDraft.trim()}
+                    onClick={() => void saveOutcome(outcomeDraft)}
+                    className="min-h-[44px] px-5 rounded-xl bg-slate-900 text-white text-base font-semibold disabled:opacity-50"
+                  >
+                    {outcomeBusy ? "Сохраняем…" : "Сохранить"}
+                  </button>
+                  {outcomeEditing && (
+                    <button
+                      type="button"
+                      onClick={() => setOutcomeEditing(false)}
+                      className="min-h-[44px] px-4 rounded-xl text-base font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      Отмена
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+            {outcomeMsg && (
+              <p
+                role={outcomeMsg.type === "err" ? "alert" : "status"}
+                className={`text-sm ${outcomeMsg.type === "err" ? "text-rose-700" : "text-emerald-800"}`}
+              >
+                {outcomeMsg.text}
+              </p>
+            )}
+          </section>
+
           <section className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 flex flex-col gap-3">
             {feedbackSaved ? (
               <p role="status" className="text-base text-emerald-800">Спасибо за оценку!</p>
@@ -802,7 +1024,7 @@ export function ConsiliumView({
           onClick={resetAll}
           className="self-start min-h-[44px] text-base font-semibold text-teal-700 hover:text-teal-900"
         >
-          Описать другую жалобу
+          {viewingPast ? "Новый разбор" : "Описать другую жалобу"}
         </button>
         {synth.disclaimer && <p className="text-sm text-slate-600 max-w-2xl">{synth.disclaimer}</p>}
       </div>

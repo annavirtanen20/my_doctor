@@ -164,6 +164,12 @@ class ConsiliumSession(Base):
 
     user_rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
     user_feedback_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Для кого разбор: "self" — для владельца аккаунта, "other" — для другого человека
+    # (такой разбор не входит в историю владельца). NULL — разборы, сделанные до появления вопроса.
+    subject: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # «Чем закончилось?» со слов пользователя, только обезличенная версия
+    outcome_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    outcome_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     account: Mapped[Account] = relationship(back_populates="consilium_sessions")

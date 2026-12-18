@@ -30,6 +30,17 @@ def init_db() -> None:
     if "value_text" not in existing:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE biomarker_observations ADD COLUMN value_text VARCHAR(80)"))
+    # История разборов: «для кого» и «Чем закончилось?»
+    session_cols = {c["name"] for c in inspect(engine).get_columns("consilium_sessions")}
+    new_session_cols = {
+        "subject": "VARCHAR(16)",
+        "outcome_note": "TEXT",
+        "outcome_updated_at": "TIMESTAMP WITH TIME ZONE",
+    }
+    for name, col_type in new_session_cols.items():
+        if name not in session_cols:
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE consilium_sessions ADD COLUMN {name} {col_type}"))
     # Вариант пола «Другой» убран из анкеты: старые записи переводим в «не указан».
     with engine.begin() as conn:
         conn.execute(text("UPDATE accounts SET sex = NULL WHERE sex = 'other'"))

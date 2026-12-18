@@ -138,6 +138,8 @@ class InterviewRequest(BaseModel):
     account_id: str | None = None  # устарело: аккаунт берётся из сессии
     complaints: str = Field(..., min_length=3)
     attachments: list[ConsiliumAttachment] = Field(default_factory=list, max_length=5)
+    # Для другого человека медкарта владельца аккаунта в опрос не идёт
+    subject: Literal["self", "other"] = "self"
 
 
 class InterviewResponse(BaseModel):
@@ -151,6 +153,14 @@ class ConsiliumRunRequest(BaseModel):
     complaints: str = Field(..., min_length=3)
     clarifications: dict[str, str] = Field(default_factory=dict)
     attachments: list[ConsiliumAttachment] = Field(default_factory=list, max_length=5)
+    # Для кого разбор: для другого человека — не попадает в историю владельца аккаунта
+    subject: Literal["self", "other"] = "self"
+
+
+class OutcomeRequest(BaseModel):
+    """«Чем закончилось?»: пустая строка стирает запись."""
+
+    note: str = Field(default="", max_length=2000)
 
 
 class FeedbackRequest(BaseModel):

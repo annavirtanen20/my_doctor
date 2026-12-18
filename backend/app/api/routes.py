@@ -33,6 +33,7 @@ from app.schemas.api import (
     FeedbackRequest,
     InterviewRequest,
     InterviewResponse,
+    OutcomeRequest,
     ProfileResponse,
     ProfileUpsertRequest,
     TextDocumentIngestRequest,
@@ -852,6 +853,16 @@ def _split_attachments(
     return documents, images
 
 
+def _snapshot_for_subject(account: Account, subject: str) -> dict[str, Any]:
+    """
+    Разбор «для другого человека»: профиль, лекарства, аллергии и анализы владельца аккаунта
+    к чужим жалобам не относятся и только сбили бы консилиум. Модели видят одни жалобы.
+    """
+    if subject == "other":
+        return {}
+    return account.snapshot_json or {}
+
+
 @router.post("/consilium/interview", response_model=InterviewResponse)
 async def consilium_interview(
     payload: InterviewRequest,
@@ -862,7 +873,7 @@ async def consilium_interview(
     # Экран скорой не ограничиваем: он не обращается к моделям
     if not check_red_flags(payload.complaints):
         rate_limit.enforce("interview", request, account.id)
-    snapshot = account.snapshot_json or {}
+    snapshot = _snapshot_for_subject(account, payload.subject)
     documents, images = await asyncio.to_thread(_split_attachments, payload.attachments)
     res = await generate_interview_questions(
         payload.complaints, snapshot, documents=documents, images_base64=images
@@ -882,10 +893,10 @@ async def consilium_execute(
     answers = "\n".join(str(v).strip() for v in payload.clarifications.values() if str(v).strip())
     if not check_red_flags(f"{payload.complaints}\n{answers}".strip()):
         rate_limit.enforce("consilium_run", request, account.id)
-    if not account.snapshot_json:
+    if payload.subject == "self" and not account.snapshot_json:
         account = _refresh_account_snapshot(db, account)
 
-    snapshot = account.snapshot_json or {}
+    snapshot = _snapshot_for_subject(account, payload.subject)
     documents, images = await asyncio.to_thread(_split_attachments, payload.attachments)
     try:
         result = await run_blind_consilium(
@@ -912,19 +923,132 @@ async def consilium_execute(
         synthesis_json=result["synthesis"],
         models_used=result["models_used"],
         post_filter_modified=result["post_filter_modified"],
+        subject=payload.subject,
     )
     db.add(session_row)
     db.commit()
     db.refresh(session_row)
 
+    return _session_to_result(session_row)
+
+
+def _session_to_result(row: ConsiliumSession) -> dict[str, Any]:
+    """Полный результат разбора: тот же вид, что отдаёт /consilium/run, плюс поля истории."""
     return {
-        "session_id": session_row.id,
-        "request_uuid": session_row.request_uuid,
-        "red_flag_triggered": session_row.red_flag_triggered,
-        "red_flag": session_row.red_flag_payload,
-        "expert_opinions": session_row.expert_opinions_json,
-        "synthesis": session_row.synthesis_json,
-        "models_used": session_row.models_used,
+        "session_id": row.id,
+        "request_uuid": row.request_uuid,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "complaints": row.complaints,
+        "subject": row.subject,
+        "red_flag_triggered": row.red_flag_triggered,
+        "red_flag": row.red_flag_payload,
+        "expert_opinions": row.expert_opinions_json,
+        "synthesis": row.synthesis_json,
+        "models_used": row.models_used,
+        "user_rating": row.user_rating,
+        "outcome_note": row.outcome_note,
+        "outcome_updated_at": row.outcome_updated_at.isoformat() if row.outcome_updated_at else None,
+    }
+
+
+def _own_session(db: Session, account: Account, session_id: str) -> ConsiliumSession:
+    row = (
+        db.query(ConsiliumSession)
+        .filter(ConsiliumSession.id == session_id, ConsiliumSession.account_id == account.id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Разбор не найден")
+    return row
+
+
+HISTORY_COMPLAINT_PREVIEW = 160
+
+
+@router.get("/consilium/history")
+def list_consilium_history(
+    db: Session = Depends(get_db),
+    account: Account = Depends(get_current_account),
+) -> list[dict[str, Any]]:
+    """«Мои разборы»: краткий список, новые сверху. Полный разбор — GET /consilium/history/{id}."""
+    rows = (
+        db.query(ConsiliumSession)
+        .filter(ConsiliumSession.account_id == account.id)
+        .order_by(ConsiliumSession.created_at.desc())
+        .limit(200)
+        .all()
+    )
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        synth = r.synthesis_json or {}
+        complaint = " ".join((r.complaints or "").split())
+        if len(complaint) > HISTORY_COMPLAINT_PREVIEW:
+            complaint = complaint[: HISTORY_COMPLAINT_PREVIEW - 1].rstrip() + "…"
+        items.append(
+            {
+                "session_id": r.id,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+                "complaints_preview": complaint,
+                "subject": r.subject,
+                "red_flag_triggered": r.red_flag_triggered,
+                "urgency_level": synth.get("urgency_level"),
+                "recommended_specialist": synth.get("recommended_specialist"),
+                "has_outcome": bool(r.outcome_note),
+            }
+        )
+    return items
+
+
+@router.get("/consilium/history/{session_id}")
+def get_consilium_history_item(
+    session_id: str,
+    db: Session = Depends(get_db),
+    account: Account = Depends(get_current_account),
+) -> dict[str, Any]:
+    return _session_to_result(_own_session(db, account, session_id))
+
+
+@router.delete("/consilium/history/{session_id}")
+def delete_consilium_history_item(
+    session_id: str,
+    db: Session = Depends(get_db),
+    account: Account = Depends(get_current_account),
+) -> dict[str, Any]:
+    row = _own_session(db, account, session_id)
+    db.delete(row)
+    db.commit()
+    return {"deleted": True, "session_id": session_id}
+
+
+@router.put("/consilium/history/{session_id}/outcome")
+async def save_consilium_outcome(
+    session_id: str,
+    payload: OutcomeRequest,
+    db: Session = Depends(get_db),
+    account: Account = Depends(get_current_account),
+) -> dict[str, Any]:
+    """
+    «Чем закончилось?» со слов пользователя. Сюда часто пишут фамилии врачей и названия клиник,
+    поэтому текст проходит полную очистку (локальная модель ПДн + правила) до сохранения.
+    Если модель ПДн недоступна, текст не сохраняется (обработчик PiiServiceUnavailable вернёт 503).
+    """
+    row = _own_session(db, account, session_id)
+    raw = payload.note.strip()
+    if raw:
+        scrub = await asyncio.to_thread(scrub_document_text, raw)
+        row.outcome_note = scrub.scrubbed_text.strip() or None
+        redacted = scrub.redacted_count
+    else:
+        row.outcome_note = None
+        redacted = 0
+    row.outcome_updated_at = datetime.now(timezone.utc) if row.outcome_note else None
+    db.commit()
+    return {
+        "saved": True,
+        "session_id": session_id,
+        "outcome_note": row.outcome_note,
+        "outcome_updated_at": row.outcome_updated_at.isoformat() if row.outcome_updated_at else None,
+        "redacted_count": redacted,
     }
 
 
@@ -969,6 +1093,8 @@ def export_account_data(
                 "red_flag_triggered": s.red_flag_triggered,
                 "synthesis": s.synthesis_json,
                 "models_used": s.models_used,
+                "subject": s.subject,
+                "outcome_note": s.outcome_note,
             }
             for s in sessions
         ],
