@@ -61,7 +61,7 @@ export function EmergencyScreen({ redFlag, onClose, onShowDoctorSheet }: Props) 
             <AlertTriangleIcon className="w-5 h-5" />
             {isManual ? "SOS" : redFlag?.title || "Опасные признаки"}
           </div>
-          <h1 id="emergency-title" className="text-3xl sm:text-4xl lg:text-5xl font-extrabold leading-tight">
+          <h1 id="emergency-title" className="text-3xl sm:text-4xl lg:text-5xl font-bold leading-tight">
             {title}
           </h1>
           {message && (
@@ -73,7 +73,7 @@ export function EmergencyScreen({ redFlag, onClose, onShowDoctorSheet }: Props) 
             <a
               ref={callRef}
               href="tel:103"
-              className="min-h-[64px] px-8 rounded-2xl bg-white text-red-700 inline-flex items-center justify-center gap-3 text-2xl font-extrabold shadow-lg focus:outline-none focus-visible:ring-4 focus-visible:ring-red-200"
+              className="min-h-[64px] px-8 rounded-2xl bg-white text-red-700 inline-flex items-center justify-center gap-3 text-2xl font-bold shadow-lg focus:outline-none focus-visible:ring-4 focus-visible:ring-red-200"
             >
               <PhoneIcon className="w-7 h-7" />
               Позвонить 103

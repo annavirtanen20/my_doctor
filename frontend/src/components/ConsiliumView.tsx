@@ -267,7 +267,7 @@ export function ConsiliumView({
             <h1
               ref={headingRef}
               tabIndex={-1}
-              className="text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-900 focus:outline-none"
+              className="text-3xl sm:text-4xl font-bold text-slate-900 focus:outline-none"
             >
               Что вас беспокоит?
             </h1>
@@ -432,7 +432,7 @@ export function ConsiliumView({
           <h1
             ref={headingRef}
             tabIndex={-1}
-            className="text-2xl sm:text-3xl font-extrabold leading-snug text-slate-900 focus:outline-none"
+            className="text-2xl sm:text-3xl font-bold leading-snug text-slate-900 focus:outline-none"
           >
             {q}
           </h1>
@@ -507,7 +507,7 @@ export function ConsiliumView({
           aria-live="polite"
           aria-busy="true"
         >
-          <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-extrabold text-slate-900 focus:outline-none">
+          <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-bold text-slate-900 focus:outline-none">
             Разбираем вашу ситуацию
           </h1>
           <p className="text-base text-slate-600">Обычно это занимает 20–40 секунд. Прошло {elapsedSec} сек.</p>
@@ -562,7 +562,7 @@ export function ConsiliumView({
           <h1
             ref={headingRef}
             tabIndex={-1}
-            className={`text-2xl sm:text-3xl font-extrabold leading-tight focus:outline-none ${urgency.titleColor}`}
+            className={`text-2xl sm:text-3xl font-bold leading-tight focus:outline-none ${urgency.titleColor}`}
           >
             {urgency.title}
           </h1>
@@ -599,7 +599,7 @@ export function ConsiliumView({
               <h2 className="text-lg font-bold text-slate-900">Вероятный диагноз</h2>
               <div className="flex items-baseline justify-between gap-3">
                 <span className="text-xl font-bold text-slate-900">{top.condition}</span>
-                <span className="text-2xl font-extrabold text-teal-800">{top.probability_percent}%</span>
+                <span className="text-2xl font-bold text-teal-800">{top.probability_percent}%</span>
               </div>
               <div className="h-2.5 rounded-full bg-slate-200 overflow-hidden" aria-hidden="true">
                 <div

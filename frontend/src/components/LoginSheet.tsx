@@ -143,7 +143,7 @@ export function LoginSheet({ open, mode, onClose, onDone }: Props) {
       <div className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-5 sm:p-7 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-5 max-h-[92vh] overflow-y-auto">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 id="login-title" className="text-xl font-extrabold text-slate-900">
+            <h2 id="login-title" className="text-xl font-bold text-slate-900">
               {mode === "link" ? "Добавить способ входа" : "Вход"}
             </h2>
             <p className="text-sm text-slate-600 mt-1">
@@ -178,7 +178,7 @@ export function LoginSheet({ open, mode, onClose, onDone }: Props) {
                     >
                       <span
                         aria-hidden="true"
-                        className={`w-7 h-7 rounded-full inline-flex items-center justify-center text-xs font-extrabold ${st.badgeClass}`}
+                        className={`w-7 h-7 rounded-full inline-flex items-center justify-center text-xs font-bold ${st.badgeClass}`}
                       >
                         {st.badge}
                       </span>

@@ -52,7 +52,7 @@ export default function OAuthCallbackPage() {
   return (
     <main className="min-h-screen flex items-center justify-center p-6 bg-slate-50">
       <div className="max-w-sm w-full bg-white border border-slate-200 rounded-3xl p-6 text-center space-y-4">
-        <p className="text-lg font-extrabold text-slate-900">{APP_NAME}</p>
+        <p className="text-lg font-bold text-slate-900">{APP_NAME}</p>
         {error ? (
           <>
             <p role="alert" className="text-sm text-rose-800">{error}</p>
