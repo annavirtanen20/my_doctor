@@ -38,7 +38,9 @@ export interface BiomarkerItem {
   normalized_unit: string;
   ref_low: number | null;
   ref_high: number | null;
-  status_flag: "low" | "normal" | "high" | "critical" | "unknown";
+  /** Качественный тест («отрицательный») — тогда числа в raw_value нет */
+  value_text?: string | null;
+  status_flag: "low" | "normal" | "high" | "critical" | "abnormal" | "unknown";
   needs_confirmation: boolean;
   confirmed_by_user: boolean;
   observed_date: string;
@@ -84,6 +86,7 @@ export interface TrendSeries {
     value: number;
     raw_value: number;
     raw_unit: string;
+    value_text?: string | null;
     status: string;
   }[];
 }

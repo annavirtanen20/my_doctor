@@ -439,7 +439,7 @@ def _build_demo_consilium(
     snapshot = anonymized_case.get("patient_snapshot", {})
     abnormal = snapshot.get("abnormal_biomarker_trends", [])
     abnormal_codes = {b.get("code") for b in abnormal}
-    status_ru = {"low": "ниже нормы", "high": "выше нормы", "critical": "критичное значение"}
+    status_ru = {"low": "ниже нормы", "high": "выше нормы", "critical": "критичное значение", "abnormal": "положительный результат"}
     abnormal_names = [
         f"{b['name']}: {_fmt_num(b['latest_value'])} {b['unit']}, {status_ru.get(b['status'], b['status'])}"
         for b in abnormal

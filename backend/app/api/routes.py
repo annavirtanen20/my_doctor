@@ -66,6 +66,7 @@ from app.services.lab_parser import (
     parse_lab_biomarkers,
     status_for_value,
 )
+from app.services.lab_extractor import extract_lab_results
 from app.services.ocr import ocr_available
 from app.services.pii_ner import PiiServiceUnavailable
 from app.services.profile_fields import normalize_blood_type, normalize_sex
@@ -122,6 +123,7 @@ def _doc_to_out(doc: MedicalDocument) -> DocumentOut:
             normalized_unit=b.normalized_unit,
             ref_low=b.ref_low,
             ref_high=b.ref_high,
+            value_text=b.value_text,
             status_flag=b.status_flag,
             needs_confirmation=b.needs_confirmation,
             confirmed_by_user=b.confirmed_by_user,
@@ -273,15 +275,17 @@ def _ingest_scrubbed_document(
     if account.birth_year is None and detected_birth_year is not None:
         account.birth_year = detected_birth_year
 
-    doc_date = explicit_date or detect_document_date(scrub_text)
     lab_name = detect_lab_name(scrub_text)
     parsed_bios = parse_lab_biomarkers(scrub_text)
+    study_date: str | None = None
 
     if doc_type not in DOC_TYPES:
         # Имя файла помогает понять тип («УЗИ_щитовидки.pdf»), но заголовком не становится
         doc_type = classify_document(scrub_text, title, biomarkers_found=len(parsed_bios))
 
     if doc_type == LAB_REPORT:
+        # Таблицу бланка читает внешняя модель (по обезличенному тексту), регулярный разбор — сверка и запас
+        parsed_bios, study_date, _source = extract_lab_results(scrub_text)
         summary = (
             f"Извлечено показателей: {len(parsed_bios)}"
             if parsed_bios
@@ -291,6 +295,8 @@ def _ingest_scrubbed_document(
         # УЗИ, МРТ, выписки: храним заключение врача, показатели не выделяем
         parsed_bios = []
         summary = extract_conclusion(scrub_text)
+
+    doc_date = explicit_date or study_date or detect_document_date(scrub_text)
 
     if (
         not keep_title
@@ -332,6 +338,7 @@ def _ingest_scrubbed_document(
             normalized_unit=pb.normalized_unit,
             ref_low=pb.ref_low,
             ref_high=pb.ref_high,
+            value_text=pb.value_text,
             status_flag=pb.status_flag,
             needs_confirmation=pb.needs_confirmation,
             confirmed_by_user=not pb.needs_confirmation,
@@ -420,7 +427,9 @@ async def upload_document_file(
             detail="Не получилось распознать текст. Сфотографируйте бланк ровно, при хорошем свете, или загрузите PDF.",
         )
 
-    doc = _ingest_scrubbed_document(
+    # Разбор бланка внешней моделью занимает секунды: в отдельном потоке
+    doc = await asyncio.to_thread(
+        _ingest_scrubbed_document,
         db=db,
         account=account,
         title=safe_title,
@@ -471,7 +480,7 @@ def confirm_document_biomarkers(
         obs = by_id.get(item.biomarker_id)
         if not obs:
             continue
-        if item.corrected_value is not None:
+        if item.corrected_value is not None and obs.value_text is None:
             mult = obs.normalized_value / obs.raw_value if obs.raw_value != 0 else 1.0
             obs.raw_value = item.corrected_value
             obs.normalized_value = round(item.corrected_value * mult, 3)
@@ -520,7 +529,9 @@ def get_biomarker_trends(
     for entry in series_map.values():
         points = []
         for b, has_own_ref in entry["points"]:
-            if has_own_ref:
+            if b.value_text is not None:
+                status = b.status_flag
+            elif has_own_ref:
                 status = status_for_value(b.normalized_value, b.ref_low, b.ref_high)
             else:
                 # Со скана норма могла не распознаться: сравниваем с нормой других бланков,
@@ -533,11 +544,14 @@ def get_biomarker_trends(
                     "value": b.normalized_value,
                     "raw_value": b.raw_value,
                     "raw_unit": b.raw_unit,
+                    "value_text": b.value_text,
                     "status": status,
                 }
             )
         entry["points"] = points
-    return {"series": list(series_map.values())}
+    # Качественные тесты («отрицательный») — после числовых показателей
+    series = sorted(series_map.values(), key=lambda e: e["points"][-1]["value_text"] is not None)
+    return {"series": series}
 
 
 @router.post("/doctor-share", response_model=DoctorShareOut)

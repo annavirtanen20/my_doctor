@@ -15,13 +15,16 @@ RUN pip install --no-cache-dir -r requirements.txt
 ARG PII_MODEL=redmadrobot-rnd/rubert-base-pii-ner
 ARG PII_MODEL_REVISION=c802e8cd26f85d1cf920973ea6f83965a0618d63
 ENV PII_MODEL=${PII_MODEL} PII_MODEL_REVISION=${PII_MODEL_REVISION}
-RUN python -c "import os; from huggingface_hub import snapshot_download as s; s(os.environ['PII_MODEL'], revision=os.environ['PII_MODEL_REVISION'])"
+# Права на чтение выдаём в том же слое, что и скачивание: отдельный RUN chmod удвоил бы слой с моделью.
+# Без них процесс pii (не root) не может открыть служебные файлы кэша и пишет «Permission denied».
+RUN python -c "import os; from huggingface_hub import snapshot_download as s; s(os.environ['PII_MODEL'], revision=os.environ['PII_MODEL_REVISION'])" \
+    && chmod -R a+rX /opt/hf
 
 # После сборки — только локальные файлы
 ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 
 COPY app.py .
-# Файлы модели только читаются: chown не нужен (он удвоил бы слой с моделью)
+# Файлы модели только читаются (права a+rX выданы выше)
 RUN useradd --create-home --uid 10001 pii
 USER pii
 

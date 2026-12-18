@@ -18,6 +18,84 @@ class BiomarkerSpec:
     aliases: tuple[str, ...]
     # unit_lower -> multiplier to convert raw_value * multiplier = canonical_value
     unit_multipliers: dict[str, float]
+    # Качественный тест («отрицательный» / «положительный»), а не число
+    qualitative: bool = False
+
+
+_COUNT_UNITS_9 = {"10^9/л": 1.0, "тыс/мкл": 1.0, "10^3/мкл": 1.0, "g/l": 1.0}
+_PCT = {"%": 1.0}
+_SECONDS = {"сек": 1.0, "с": 1.0, "sec": 1.0, "s": 1.0}
+_ENZYME = {"ед/л": 1.0, "u/l": 1.0, "ме/л": 1.0}
+
+
+def _spec(code, name, unit, lo, hi, aliases, mults, qualitative=False) -> BiomarkerSpec:
+    return BiomarkerSpec(code, name, unit, lo, hi, tuple(aliases), dict(mults), qualitative)
+
+
+# Лейкоцитарная формула: у каждой клетки есть абсолютное число (10^9/л) и доля (%).
+# Доли не ищутся по названию напрямую: строка «Эозинофилы % 1.5 %» сначала находит EOS,
+# а потом по единице «%» переключается на EOS_PCT.
+_LEUKO_FORMULA: tuple[tuple[str, str, tuple[str, ...], float], ...] = (
+    ("NEUT", "Нейтрофилы", ("нейтрофилы", "neut", "нейтрофилы общие"), 50.0),
+    ("NEUT_SEG", "Нейтрофилы сегментоядерные", ("нейтрофилы сегментоядерные", "сегментоядерные нейтрофилы", "сегментоядерные"), 50.0),
+    ("NEUT_BAND", "Нейтрофилы палочкоядерные", ("нейтрофилы палочкоядерные", "палочкоядерные нейтрофилы", "палочкоядерные"), 20.0),
+    ("LYMPH", "Лимфоциты", ("лимфоциты", "lymph", "lym"), 100.0),
+    ("MONO", "Моноциты", ("моноциты", "mono", "mon"), 20.0),
+    ("EOS", "Эозинофилы", ("эозинофилы", "eos"), 20.0),
+    ("BASO", "Базофилы", ("базофилы", "baso", "bas"), 5.0),
+    ("IG", "Незрелые гранулоциты", ("незрелые гранулоциты",), 10.0),
+)
+
+PERCENT_VARIANT: dict[str, str] = {code: f"{code}_PCT" for code, *_ in _LEUKO_FORMULA}
+
+_EXTRA_SPECS: tuple[BiomarkerSpec, ...] = (
+    # Общий анализ крови
+    _spec("RBC", "Эритроциты (RBC)", "10^12/л", 0.5, 12.0, ("эритроциты", "rbc"),
+          {"10^12/л": 1.0, "млн/мкл": 1.0, "10^6/мкл": 1.0, "t/l": 1.0}),
+    _spec("HCT", "Гематокрит (HCT)", "%", 5.0, 80.0, ("гематокрит", "hct"), _PCT),
+    _spec("MCV", "Средний объём эритроцита (MCV)", "фл", 40.0, 160.0,
+          ("средний объем эритроцитов", "средний объём эритроцитов", "средний объем эритроцита",
+           "средний объём эритроцита", "mcv"), {"фл": 1.0, "fl": 1.0, "мкм^3": 1.0}),
+    _spec("MCH", "Среднее содержание гемоглобина в эритроците (MCH)", "пг", 10.0, 60.0,
+          ("среднее содержание hb в эритроците", "среднее содержание гемоглобина в эритроците",
+           "среднее содержание гемоглобина", "mch", "мсн"), {"пг": 1.0, "pg": 1.0}),
+    _spec("MCHC", "Средняя концентрация гемоглобина в эритроцитах (MCHC)", "г/л", 200.0, 450.0,
+          ("средняя концентрация hb в эритроцитах", "средняя концентрация гемоглобина в эритроцитах",
+           "средняя концентрация гемоглобина", "mchc", "мснс"), {"г/л": 1.0, "g/l": 1.0, "г/дл": 10.0, "g/dl": 10.0}),
+    _spec("COLOR_INDEX", "Цветовой показатель", "", 0.3, 2.0, ("цветовой показатель",), {"": 1.0}),
+    _spec("RDW", "Ширина распределения эритроцитов (RDW)", "%", 5.0, 40.0,
+          ("ширина распределения эритроцитов", "rdw", "rdw-cv"), _PCT),
+    *(
+        _spec(code, name, "10^9/л", 0.0, hi, aliases, _COUNT_UNITS_9)
+        for code, name, aliases, hi in _LEUKO_FORMULA
+    ),
+    *(_spec(f"{code}_PCT", f"{name}, %", "%", 0.0, 100.0, (), _PCT) for code, name, *_ in _LEUKO_FORMULA),
+    # Коагулограмма
+    _spec("INR", "МНО", "", 0.5, 15.0, ("мно", "inr", "международное нормализованное отношение"), {"": 1.0}),
+    _spec("PT", "Протромбиновое время", "сек", 5.0, 150.0, ("протромбиновое время", "птв"), _SECONDS),
+    _spec("PTI", "Протромбиновый индекс по Квику", "%", 5.0, 200.0,
+          ("протромбиновый индекс по квику", "протромбиновый индекс", "протромбин по квику", "пти"), _PCT),
+    _spec("APTT", "АЧТВ", "сек", 10.0, 200.0,
+          ("ачтв", "aptt", "активированное частичное тромбопластиновое время"), _SECONDS),
+    _spec("FIBRINOGEN", "Фибриноген", "г/л", 0.3, 15.0, ("фибриноген",), {"г/л": 1.0, "g/l": 1.0, "мг/дл": 0.01}),
+    # Биохимия
+    _spec("PROTEIN_TOTAL", "Общий белок", "г/л", 20.0, 150.0, ("общий белок", "белок общий"),
+          {"г/л": 1.0, "g/l": 1.0, "г/дл": 10.0}),
+    _spec("UREA", "Мочевина", "ммоль/л", 0.5, 80.0, ("мочевина", "urea"), {"ммоль/л": 1.0, "mmol/l": 1.0, "мг/дл": 0.357}),
+    _spec("URIC_ACID", "Мочевая кислота", "мкмоль/л", 30.0, 1500.0, ("мочевая кислота",),
+          {"мкмоль/л": 1.0, "umol/l": 1.0, "мг/дл": 59.48}),
+    _spec("GGT", "ГГТ (гамма-глутамилтрансфераза)", "Ед/л", 1.0, 3000.0,
+          ("ггт", "ггтп", "гамма-гт", "гамма-глутамилтрансфераза", "гамма-глутамилтранспептидаза"), _ENZYME),
+    _spec("ALP", "Щелочная фосфатаза", "Ед/л", 5.0, 3000.0, ("щелочная фосфатаза", "щф"), _ENZYME),
+    _spec("BILIRUBIN_DIRECT", "Билирубин прямой", "мкмоль/л", 0.0, 500.0,
+          ("билирубин прямой", "прямой билирубин", "билирубин связанный"), {"мкмоль/л": 1.0, "мг/дл": 17.1}),
+    _spec("TRIG", "Триглицериды", "ммоль/л", 0.1, 50.0, ("триглицериды",), {"ммоль/л": 1.0, "мг/дл": 0.01129}),
+    # Инфекционный скрининг (качественные тесты)
+    _spec("HIV", "ВИЧ 1/2 (антитела и антиген p24)", "", 0, 0, ("вич", "hiv"), {}, qualitative=True),
+    _spec("HCV_AB", "Гепатит C (anti-HCV)", "", 0, 0, ("anti-hcv", "гепатит c", "гепатит с", "hcv"), {}, qualitative=True),
+    _spec("HBSAG", "Гепатит B (HBsAg)", "", 0, 0, ("hbsag", "hbs ag", "hbs-ag", "гепатит b", "гепатит в"), {}, qualitative=True),
+    _spec("SYPHILIS", "Сифилис (суммарные антитела)", "", 0, 0, ("сифилис", "rw", "treponema"), {}, qualitative=True),
+)
 
 
 BIOMARKER_CATALOG: tuple[BiomarkerSpec, ...] = (
@@ -210,7 +288,9 @@ BIOMARKER_CATALOG: tuple[BiomarkerSpec, ...] = (
         aliases=("билирубин общий", "общий билирубин", "total bilirubin"),
         unit_multipliers={"мкмоль/л": 1.0, "umol/l": 1.0, "мг/дл": 17.1},
     ),
-)
+) + _EXTRA_SPECS
+
+SPEC_BY_CODE: dict[str, BiomarkerSpec] = {s.code: s for s in BIOMARKER_CATALOG}
 
 KNOWN_LABS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Инвитро", ("инвитро", "invitro")),
@@ -237,6 +317,8 @@ class ParsedBiomarker:
     ref_high: float | None
     status_flag: str
     needs_confirmation: bool
+    # Качественный результат («отрицательный») — тогда raw_value/normalized_value = 0
+    value_text: str | None = None
 
 
 def detect_lab_name(text: str) -> str | None:
@@ -247,26 +329,51 @@ def detect_lab_name(text: str) -> str | None:
     return None
 
 
-def detect_document_date(text: str) -> str:
-    # Ищем дату взятия биоматериала / исследования (ДД.ММ.ГГГГ или ГГГГ-ММ-ДД)
+_DATE_RE = r"(0?[1-9]|[12]\d|3[01])[./](0[1-9]|1[0-2])[./](20\d{2})"
+
+# Строки, где стоят даты, не относящиеся к самому анализу: лицензии, сертификаты,
+# дата печати и версии бланка, согласие на обработку ПДн, дата рождения
+_NOT_STUDY_DATE_LINE = re.compile(
+    r"лиценз|л\d{3}-\d|гост|сертификат|ооо|ао\s|пао|печать|версия|согласие|рожден|"
+    r"действителен|выдан[аоы]?\s|полис",
+    re.IGNORECASE,
+)
+
+
+def _iso(d: str, m: str, y: str) -> str:
+    return f"{y}-{m}-{int(d):02d}"
+
+
+def detect_document_date_or_none(text: str) -> str | None:
+    """
+    Дата исследования (взятия биоматериала), или None, если её не удалось найти.
+    Сначала ищем дату рядом с подписью («Дата исследования: …», «Дата регистрации заказа\\n…»),
+    потом — любую дату, кроме лицензий, сертификатов, даты печати и даты рождения.
+    """
     labeled = re.search(
-        r"(?:Дата\s*(?:взятия|исследования|сдачи|выдачи|регистрации)|От)\s*[:\-–]?\s*(\d{2})[./](\d{2})[./](20\d{2})",
+        r"Дата\s*(?:взятия(?:\s+(?:биоматериала|образца|материала))?|исследования|сдачи|забора(?:\s+\S+)?|"
+        r"регистрации(?:\s+заказа)?|получения\s+(?:биоматериала|образца)|выполнения)"
+        r"\s*[:\-–]?\s*" + _DATE_RE,
         text,
         re.IGNORECASE,
     )
     if labeled:
-        d, m, y = labeled.group(1), labeled.group(2), labeled.group(3)
-        return f"{y}-{m}-{d}"
+        return _iso(*labeled.groups())
 
-    iso_match = re.search(r"\b(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b", text)
-    if iso_match:
-        return iso_match.group(0)
+    for line in text.splitlines():
+        if _NOT_STUDY_DATE_LINE.search(line):
+            continue
+        iso_match = re.search(r"\b(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b", line)
+        if iso_match:
+            return iso_match.group(0)
+        ru = re.search(r"\b" + _DATE_RE + r"\b", line)
+        if ru:
+            return _iso(*ru.groups())
+    return None
 
-    any_ru_date = re.search(r"\b(0[1-9]|[12]\d|3[01])[./](0[1-9]|1[0-2])[./](20\d{2})\b", text)
-    if any_ru_date:
-        return f"{any_ru_date.group(3)}-{any_ru_date.group(2)}-{any_ru_date.group(1)}"
 
-    return date.today().isoformat()
+def detect_document_date(text: str) -> str:
+    return detect_document_date_or_none(text) or date.today().isoformat()
 
 
 def status_for_value(value: float, ref_low: float | None, ref_high: float | None) -> str:
@@ -280,14 +387,51 @@ def status_for_value(value: float, ref_low: float | None, ref_high: float | None
     return "normal"
 
 
-ABNORMAL_STATUSES = ("low", "high", "critical")
+# abnormal — положительный качественный тест (например, «обнаружено»)
+ABNORMAL_STATUSES = ("low", "high", "critical", "abnormal")
+
+_NEGATIVE_RE = re.compile(r"отрицат|не\s*обнаруж|не\s*выявл|negative|not\s*detected|отсутству", re.IGNORECASE)
+_POSITIVE_RE = re.compile(r"положит|обнаруж|выявл|positive|detected|\+{1,4}$", re.IGNORECASE)
+_QUALITATIVE_VALUE_RE = re.compile(
+    r"^(отрицательн\w*|положительн\w*|не\s+обнаружен\w*|обнаружен\w*|сомнительн\w*|не\s+выявлен\w*|выявлен\w*|"
+    r"negative|positive)\b",
+    re.IGNORECASE,
+)
+
+
+def qualitative_status(value_text: str) -> str:
+    """normal — отрицательный / не обнаружено; abnormal — положительный; unknown — сомнительный и прочее."""
+    if _NEGATIVE_RE.search(value_text):
+        return "normal"
+    if _POSITIVE_RE.search(value_text.strip()):
+        return "abnormal"
+    return "unknown"
+
+
+def unit_key(unit: str) -> str:
+    """
+    Единица в одном написании для сравнения: «x10*9/л», «х10^9/л», «×10⁹/л», «10*9/л» → «10^9/л»,
+    «сек.» → «сек», «мм/час» → «мм/ч».
+    """
+    u = unit.strip().lower().replace(" ", "")
+    u = u.replace("⁹", "^9").replace("¹²", "^12").replace("µ", "мк").replace("μ", "мк")
+    u = re.sub(r"^[xх×*]", "", u)
+    u = re.sub(r"10[*^](\d+)", r"10^\1", u)
+    u = re.sub(r"\.$", "", u)
+    if u == "мм/час":
+        u = "мм/ч"
+    return u
+
 
 _CELL_TOKEN_RE = re.compile(
-    r"^(?:[<>]?\d+(?:[.,]\d+)?"  # значение
+    r"^(?:[<>≤≥]=?|до|менее|более|не"
+    r"|[<>≤≥]?\d+(?:[.,]\d+)?[*+↑↓]?"  # значение, в т.ч. с отметкой отклонения «6.58+»
     r"|\d+(?:[.,]\d+)?[-–—]\d+(?:[.,]\d+)?"  # диапазон 117-155
     r"|[-–—]\d*(?:[.,]\d+)?|\d+(?:[.,]\d+)?[-–—]"  # «0.4 - 4.0», «4.1 -5.9», «4.1- 5.9»
-    r"|\S{0,10}/\S{1,6}"  # единица со слэшем: г/л, Hr/Mn, 10^9/л
-    r"|%|\*)$"
+    r"|\S{0,10}/\S{1,6}"  # единица со слэшем: г/л, Hr/Mn, 10^9/л, x10*9/л
+    r"|фл|fl|пг|pg|сек\.?|с\.?|мин\.?"
+    r"|%|\*)$",
+    re.IGNORECASE,
 )
 
 
@@ -297,53 +441,79 @@ def _looks_like_cell(line: str) -> bool:
     return bool(tokens) and all(_CELL_TOKEN_RE.match(t) for t in tokens)
 
 
-def _match_biomarker_spec(name_part: str) -> BiomarkerSpec | None:
-    cleaned = re.sub(r"\s+", " ", name_part.strip().lower()).strip(":-– ")
+def _alias_in(alias: str, cleaned: str) -> bool:
+    # Целым словом: «аст» не должен находиться в «частота», «ig» — в «IgG»
+    return re.search(r"(?<![а-яёa-z0-9])" + re.escape(alias) + r"(?![а-яёa-z0-9])", cleaned) is not None
+
+
+def match_biomarker_spec(name_part: str) -> BiomarkerSpec | None:
+    cleaned = re.sub(r"\s+", " ", name_part.strip().lower().replace("ё", "е")).strip(":-– ")
     best_spec: BiomarkerSpec | None = None
     best_len = 0
     for spec in BIOMARKER_CATALOG:
         for alias in spec.aliases:
-            if cleaned == alias or cleaned.startswith(alias + " ") or cleaned.startswith(alias + "(") or alias in cleaned:
+            alias_norm = alias.replace("ё", "е")
+            if _alias_in(alias_norm, cleaned):
                 # Избегаем путаницы "гликированный гемоглобин" vs просто "гемоглобин"
                 if spec.code == "HGB" and "гликирован" in cleaned:
                     continue
                 if spec.code == "CHOL_TOTAL" and ("лпнп" in cleaned or "лпвп" in cleaned):
                     continue
-                if len(alias) > best_len:
+                if len(alias_norm) > best_len:
                     best_spec = spec
-                    best_len = len(alias)
+                    best_len = len(alias_norm)
     return best_spec
 
 
-def _normalize_unit_and_value(spec: BiomarkerSpec, raw_val: float, raw_unit: str) -> tuple[float, str, bool]:
+_match_biomarker_spec = match_biomarker_spec
+
+
+def resolve_percent_variant(spec: BiomarkerSpec, raw_name: str, raw_unit: str) -> BiomarkerSpec:
+    """«Эозинофилы %» или единица «%» у клетки лейкоформулы → доля (EOS_PCT), а не абсолютное число."""
+    pct_code = PERCENT_VARIANT.get(spec.code)
+    if pct_code and ("%" in raw_name or unit_key(raw_unit) == "%"):
+        return SPEC_BY_CODE[pct_code]
+    return spec
+
+
+def normalize_unit_and_value(spec: BiomarkerSpec, raw_val: float, raw_unit: str) -> tuple[float, str, bool]:
     """
     Детерминированный пересчёт единиц измерения в Python (без участия LLM!).
     Возвращает (normalized_value, normalized_unit, needs_confirmation).
     """
-    unit_clean = raw_unit.strip().lower().replace(" ", "")
-    # Сопоставляем единицу со словарём спецификации
+    unit_clean = unit_key(raw_unit)
     for known_unit, mult in spec.unit_multipliers.items():
-        if unit_clean == known_unit.replace(" ", ""):
+        if unit_clean == unit_key(known_unit):
             norm_val = round(raw_val * mult, 3)
             out_of_plausible = not (spec.min_plausible <= norm_val <= spec.max_plausible)
             return norm_val, spec.canonical_unit, out_of_plausible
 
     # Если единица не указана или нестандартна — требуем подтверждения пользователя
-    out_of_plausible = not (spec.min_plausible <= raw_val <= spec.max_plausible)
-    return round(raw_val, 3), raw_unit.strip() or spec.canonical_unit, True or out_of_plausible
+    return round(raw_val, 3), raw_unit.strip() or spec.canonical_unit, True
+
+
+_normalize_unit_and_value = normalize_unit_and_value
 
 
 _UNIT_PATTERN = (
-    r"(?:мкМЕ/мл|мЕд/л|мМЕ/л|пмоль/л|нмоль/л|мкмоль/л|ммоль/л|нг/мл|нг/дл|пг/мл|мкг/л|мкг/дл|мг/л|мг/дл|г/л|г/дл|"
-    r"Ед/л|МЕ/л|10\^9/л|\*10\^9/л|тыс/мкл|мм/час|мм/ч|%|[A-Za-z]+/[A-Za-z]+)"
+    r"(?:[xх×*]?\s?10\s?[*^]\s?(?:9|12|6|3)\s?/\s?(?:л|мкл)|"
+    r"мкМЕ/мл|мЕд/л|мМЕ/л|пмоль/л|нмоль/л|мкмоль/л|ммоль/л|нг/мл|нг/дл|пг/мл|мкг/л|мкг/дл|мг/л|мг/дл|г/л|г/дл|"
+    r"Ед/л|МЕ/л|тыс/мкл|млн/мкл|мм/час|мм/ч|%|"
+    r"(?:фл|пг|сек\.?|мин\.?)(?![А-Яа-яЁёA-Za-z/])|"
+    r"[A-Za-z]+/[A-Za-z]+)"
 )
 
 LINE_REGEX = re.compile(
-    r"^\s*(?P<name>[А-Яа-яЁёA-Za-z0-9\-\s()/.,]{2,65}?)"
+    r"^\s*(?P<name>[А-Яа-яЁёA-Za-z0-9\-\s()/.,%]{2,80}?)"
     # Число не должно быть частью названия: «Витамин D, 25-ОН 28,5» — значение 28,5, а не 25
-    r"[\s:\t]+(?P<val>[<>]?\s*\d+(?:[.,]\d+)?)(?!\d|[.,]\d)(?!\s*[-–]?\s*\(?\s*(?:ОН|OH|0H|ОH|OН)\b)\s*\*?\s*"
+    r"[\s:\t]+(?P<val>[<>]?\s*\d+(?:[.,]\d+)?)(?!\d|[.,]\d)(?!\s*[-–]?\s*\(?\s*(?:ОН|OH|0H|ОH|OН)\b)"
+    # Отметка отклонения сразу за числом: «6.58+», «6.58 ↑», «6.58*»
+    r"\s*[*+↑↓]?\s*"
     r"(?P<unit>" + _UNIT_PATTERN + r")?"
-    r"(?:[\s|;,(]*(?:реф(?:еренс(?:ные)?)?\.?\s*[:\-]?\s*)?(?P<ref_low>\d+(?:[.,]\d+)?)\s*[\-–—]\s*(?P<ref_high>\d+(?:[.,]\d+)?))?",
+    r"(?:[\s|;,(]*(?:реф(?:еренс(?:ные)?)?\.?\s*[:\-]?\s*)?"
+    r"(?:(?P<ref_low>\d+(?:[.,]\d+)?)\s*[\-–—]\s*(?P<ref_high>\d+(?:[.,]\d+)?)"
+    # Односторонняя норма: «< 41», «<= 5», «до 40», «менее 5», «> 30», «более 1»
+    r"|(?P<ref_op><=?|≤|>=?|≥|до|менее|не\s+более|более|не\s+менее)\s*(?P<ref_one>\d+(?:[.,]\d+)?)))?",
     re.IGNORECASE,
 )
 
@@ -358,11 +528,42 @@ _OCR_FIXES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"(витамин)\s+[ОO0](?=[\s,(]|$)", re.IGNORECASE), r"\1 D"),
 ]
 
+# Служебные вставки в названиях исследований, которые мешают найти значение:
+# коды номенклатуры Минздрава (A09.05.020, B03.016.003), «(Приказ МЗ РФ № 804н)», «(венозная кровь)»
+_LINE_NOISE: list[re.Pattern[str]] = [
+    re.compile(r"\(?\s*Приказ\s+МЗ\s+РФ[^)\n]*\)?", re.IGNORECASE),
+    re.compile(r"\b[AB]\d{2}\.\d{2,3}\.\d{3}(?:\.\d{3})?\b"),
+    re.compile(r"\((?:венозная|капиллярная|цельная)\s+кровь\)", re.IGNORECASE),
+    re.compile(r"\(\+[^)]*\)"),  # «МНО (+ПТВ и ПТИ)»
+]
+
 
 def _fix_ocr_confusions(line: str) -> str:
     for pattern, repl in _OCR_FIXES:
         line = pattern.sub(repl, line)
     return line
+
+
+def _clean_line(line: str) -> str:
+    for pattern in _LINE_NOISE:
+        line = pattern.sub(" ", line)
+    return re.sub(r"\s+", " ", line).strip()
+
+
+def _one_sided_ref(op: str | None, num: str | None) -> tuple[float | None, float | None]:
+    if not op or not num:
+        return None, None
+    val = float(num.replace(",", "."))
+    op = re.sub(r"\s+", " ", op.lower())
+    if op in ("<", "<=", "≤", "до", "менее", "не более"):
+        return None, val
+    return val, None
+
+
+_SKIP_LINE_WORDS = (
+    "год рождения", "дата взятия", "дата выдачи", "дата исследования", "дата регистрации",
+    "телефон", "страница", "стр.", "лиценз", "гост", "сертификат", "версия результата", "печать:",
+)
 
 
 def parse_lab_biomarkers(scrubbed_text: str) -> list[ParsedBiomarker]:
@@ -374,11 +575,11 @@ def parse_lab_biomarkers(scrubbed_text: str) -> list[ParsedBiomarker]:
     seen_codes: set[str] = set()
 
     # Поддержка многострочных таблиц PDF (Инвитро / Гемотест часто разбивают ячейки на отдельные строки)
-    raw_lines = [ln.strip() for ln in scrubbed_text.splitlines() if ln.strip()]
-    merged_lines: list[str] = []
+    raw_lines = [c for c in (_clean_line(ln) for ln in scrubbed_text.splitlines()) if c]
+    merged_lines: list[tuple[str, int]] = []
     for idx, line in enumerate(raw_lines):
-        # Скан/фото: OCR разносит ячейки строки таблицы (название, значение, единица,
-        # референс) по отдельным строкам. Склеиваем их обратно, чтобы не потерять норму.
+        # Скан/фото/PDF: ячейки строки таблицы (название, значение, единица, референс)
+        # идут отдельными строками. Склеиваем их обратно, чтобы не потерять норму.
         # Название может содержать цифры («Витамин D, 25-ОН»), поэтому смотрим, нет ли в строке
         # своего значения, а не просто цифр.
         if (
@@ -389,23 +590,43 @@ def parse_lab_biomarkers(scrubbed_text: str) -> list[ParsedBiomarker]:
         ):
             parts = [line]
             for nxt in raw_lines[idx + 1 : idx + 5]:
-                if not _looks_like_cell(nxt):
+                # «0.8 - 1.14 (Смотри текст)»: пояснение в скобках после нормы отбрасываем
+                cell = re.sub(r"\s*\(.*$", "", nxt).strip()
+                if not cell or not _looks_like_cell(cell):
                     break
-                parts.append(nxt)
-            merged_lines.append(" ".join(parts))
-        merged_lines.append(line)
+                parts.append(cell)
+                if cell != nxt:
+                    break
+            merged_lines.append((" ".join(parts), idx))
+        merged_lines.append((line, idx))
 
-    for line in merged_lines:
+    for line, idx in merged_lines:
         line = _fix_ocr_confusions(line)
-        if any(skip in line.lower() for skip in ("год рождения", "дата взятия", "дата выдачи", "телефон", "страница")):
+        lowered = line.lower()
+        if any(skip in lowered for skip in _SKIP_LINE_WORDS):
             continue
+
+        # Качественный тест: название, а под ним (или после него) «отрицательный»
+        name_only = line.strip(" :-–\t")
+        qual_spec = match_biomarker_spec(name_only) if not re.search(r"\d+[.,]\d", name_only) else None
+        if qual_spec and qual_spec.qualitative and qual_spec.code not in seen_codes:
+            same_line = re.search(r"[:\s](" + _QUALITATIVE_VALUE_RE.pattern[1:] + r")", line, re.IGNORECASE)
+            next_line = raw_lines[idx + 1] if idx + 1 < len(raw_lines) else ""
+            q = same_line.group(1) if same_line else (
+                _QUALITATIVE_VALUE_RE.match(next_line).group(1) if _QUALITATIVE_VALUE_RE.match(next_line) else None
+            )
+            if q:
+                seen_codes.add(qual_spec.code)
+                results.append(_qualitative_result(qual_spec, name_only, q))
+            continue
+
         m = LINE_REGEX.search(line)
         if not m:
             continue
 
         raw_name = m.group("name").strip(" :-–\t")
-        spec = _match_biomarker_spec(raw_name)
-        if not spec or spec.code in seen_codes:
+        spec = match_biomarker_spec(raw_name)
+        if not spec or spec.qualitative:
             continue
 
         val_str = m.group("val").replace("<", "").replace(">", "").strip().replace(",", ".")
@@ -420,44 +641,74 @@ def parse_lab_biomarkers(scrubbed_text: str) -> list[ParsedBiomarker]:
             if unit_in_name:
                 raw_unit = unit_in_name.group("unit")
                 raw_name = raw_name[: unit_in_name.start()].strip(" :-–,\t")
-        ref_low_str = m.group("ref_low")
-        ref_high_str = m.group("ref_high")
 
-        ref_low = float(ref_low_str.replace(",", ".")) if ref_low_str else None
-        ref_high = float(ref_high_str.replace(",", ".")) if ref_high_str else None
+        spec = resolve_percent_variant(spec, raw_name, raw_unit)
+        if spec.code in seen_codes:
+            continue
 
-        norm_val, norm_unit, needs_conf = _normalize_unit_and_value(
-            spec, raw_val, raw_unit or spec.canonical_unit
-        )
-        if not raw_unit:
-            needs_conf = True
+        if m.group("ref_low"):
+            ref_low: float | None = float(m.group("ref_low").replace(",", "."))
+            ref_high: float | None = float(m.group("ref_high").replace(",", "."))
+        else:
+            ref_low, ref_high = _one_sided_ref(m.group("ref_op"), m.group("ref_one"))
 
-        # Определяем флаг отклонения относительно референса бланка (в оригинальных единицах бланка!)
-        status_flag = status_for_value(raw_val, ref_low, ref_high)
-
-        # Если референс также конвертируется в канонические единицы (при совпадении масштаба или пересчёте)
-        mult = norm_val / raw_val if raw_val != 0 else 1.0
-        norm_ref_low = round(ref_low * mult, 3) if ref_low is not None else None
-        norm_ref_high = round(ref_high * mult, 3) if ref_high is not None else None
-
+        result = build_parsed_biomarker(spec, raw_name, raw_val, raw_unit, ref_low, ref_high)
         seen_codes.add(spec.code)
-        results.append(
-            ParsedBiomarker(
-                canonical_code=spec.code,
-                display_name=spec.display_name,
-                raw_name=raw_name,
-                raw_value=raw_val,
-                raw_unit=raw_unit or spec.canonical_unit,
-                normalized_value=norm_val,
-                normalized_unit=norm_unit,
-                ref_low=norm_ref_low,
-                ref_high=norm_ref_high,
-                status_flag=status_flag,
-                needs_confirmation=needs_conf,
-            )
-        )
+        results.append(result)
 
     return results
+
+
+def _qualitative_result(spec: BiomarkerSpec, raw_name: str, value_text: str) -> ParsedBiomarker:
+    value_text = value_text.strip()
+    return ParsedBiomarker(
+        canonical_code=spec.code,
+        display_name=spec.display_name,
+        raw_name=raw_name[:200],
+        raw_value=0.0,
+        raw_unit="",
+        normalized_value=0.0,
+        normalized_unit="",
+        ref_low=None,
+        ref_high=None,
+        status_flag=qualitative_status(value_text),
+        needs_confirmation=False,
+        value_text=value_text[:80],
+    )
+
+
+def build_parsed_biomarker(
+    spec: BiomarkerSpec,
+    raw_name: str,
+    raw_val: float,
+    raw_unit: str,
+    ref_low: float | None,
+    ref_high: float | None,
+) -> ParsedBiomarker:
+    """Пересчёт в единицы каталога, флаг относительно нормы бланка, проверка правдоподобия."""
+    norm_val, norm_unit, needs_conf = normalize_unit_and_value(spec, raw_val, raw_unit or spec.canonical_unit)
+    # У безразмерных показателей (МНО, цветовой показатель) единицы и нет
+    if not raw_unit and spec.canonical_unit:
+        needs_conf = True
+
+    # Флаг отклонения — относительно нормы бланка, в его же единицах
+    status_flag = status_for_value(raw_val, ref_low, ref_high)
+
+    # Норма переводится в канонические единицы тем же множителем, что и значение
+    mult = normalize_unit_and_value(spec, 1.0, raw_unit or spec.canonical_unit)[0] if raw_val == 0 else norm_val / raw_val
+    return ParsedBiomarker(
+        canonical_code=spec.code,
+        display_name=spec.display_name,
+        raw_name=raw_name[:200],
+        raw_value=raw_val,
+        raw_unit=(raw_unit or spec.canonical_unit)[:48],
+        normalized_value=norm_val,
+        normalized_unit=norm_unit[:48],
+        ref_low=round(ref_low * mult, 3) if ref_low is not None else None,
+        ref_high=round(ref_high * mult, 3) if ref_high is not None else None,
+        status_flag=status_flag,
+        needs_confirmation=needs_conf,
+    )
 
 
 def compute_age_range(birth_year: int | None) -> str:
@@ -503,6 +754,25 @@ def build_patient_snapshot(account: Any, biomarkers: list[Any], documents: list[
 
     for code, series in by_code.items():
         latest = series[-1]
+        latest_text = getattr(latest, "value_text", None)
+        if latest_text:
+            # Качественный тест: «отрицательный», без чисел и нормы
+            entry = {
+                "code": code,
+                "name": latest.display_name,
+                "latest_value": latest_text,
+                "unit": "",
+                "status": latest.status_flag,
+                "ref_range": None,
+                "trend": " -> ".join(
+                    f"{getattr(item, 'value_text', None) or _num_str(item.normalized_value)} ({item.observed_date})"
+                    for item in series[-4:]
+                ),
+            }
+            latest_biomarkers.append(entry)
+            if latest.status_flag in ABNORMAL_STATUSES:
+                abnormal_trends.append(entry)
+            continue
         history_str = " -> ".join(f"{_num_str(item.normalized_value)} ({item.observed_date})" for item in series[-4:])
         # Норма: из самого бланка, иначе из последнего бланка того же показателя, где она есть
         with_ref = [x for x in series if x.ref_low is not None or x.ref_high is not None]
@@ -519,7 +789,13 @@ def build_patient_snapshot(account: Any, biomarkers: list[Any], documents: list[
             "unit": latest.normalized_unit,
             "status": status,
             "ref_range": (
-                f"{_num_str(ref_low)}-{_num_str(ref_high)}" if ref_low is not None and ref_high is not None else None
+                f"{_num_str(ref_low)}-{_num_str(ref_high)}"
+                if ref_low is not None and ref_high is not None
+                else f"< {_num_str(ref_high)}"
+                if ref_high is not None
+                else f"> {_num_str(ref_low)}"
+                if ref_low is not None
+                else None
             ),
             "trend": history_str,
         }

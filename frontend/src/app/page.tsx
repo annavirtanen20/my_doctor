@@ -430,13 +430,11 @@ export default function HomePage() {
     showToast("ok", "Все ваши данные и способы входа удалены.");
   }
 
-  const abnormalCount = trends.filter(
-    (t) => t.points[t.points.length - 1]?.status !== "normal"
-  ).length;
-  const visibleTrends =
-    bioFilter === "abnormal"
-      ? trends.filter((t) => t.points[t.points.length - 1]?.status !== "normal")
-      : trends;
+  // «Норма не указана» — не отклонение: в фильтр попадают только значения вне нормы
+  const isAbnormalSeries = (t: TrendSeries) =>
+    ["low", "high", "critical", "abnormal"].includes(t.points[t.points.length - 1]?.status ?? "");
+  const abnormalCount = trends.filter(isAbnormalSeries).length;
+  const visibleTrends = bioFilter === "abnormal" ? trends.filter(isAbnormalSeries) : trends;
 
   function openEmergency(rf: RedFlagInfo | null) {
     setEmergency(rf);
@@ -773,7 +771,7 @@ export default function HomePage() {
                                 className="flex items-center justify-between gap-2 bg-white/80 rounded-lg px-3 py-2"
                               >
                                 <span>
-                                  {b.display_name}: <b>{b.raw_value}</b> {b.raw_unit}
+                                  {b.display_name}: <b>{b.value_text ?? b.raw_value}</b> {b.raw_unit}
                                 </span>
                                 <button
                                   onClick={() => handleConfirmBiomarker(doc.id, b.id)}

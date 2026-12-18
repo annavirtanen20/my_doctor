@@ -69,6 +69,7 @@ class BiomarkerOut(BaseModel):
     normalized_unit: str
     ref_low: float | None
     ref_high: float | None
+    value_text: str | None = None
     status_flag: str
     needs_confirmation: bool
     confirmed_by_user: bool

@@ -111,7 +111,9 @@ class BiomarkerObservation(Base):
 
     ref_low: Mapped[float | None] = mapped_column(Float, nullable=True)
     ref_high: Mapped[float | None] = mapped_column(Float, nullable=True)
-    status_flag: Mapped[str] = mapped_column(String(24), default="normal")  # low | normal | high | critical
+    # Качественный результат («отрицательный») или значение-не-число; тогда raw/normalized_value = 0
+    value_text: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    status_flag: Mapped[str] = mapped_column(String(24), default="normal")  # low | normal | high | critical | abnormal | unknown
     needs_confirmation: Mapped[bool] = mapped_column(Boolean, default=False)
     confirmed_by_user: Mapped[bool] = mapped_column(Boolean, default=False)
     observed_date: Mapped[str] = mapped_column(String(32), index=True)

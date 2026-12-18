@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     # Replaceable model roster (4 independent vendor families: OpenAI + Google + DeepSeek -> Anthropic Opus Chair)
     model_interviewer: str = "anthropic/claude-sonnet-5.5"
     model_doc_parser: str = "anthropic/claude-haiku-5.5"
+    # Чтение таблицы бланка анализов (обезличенный текст -> строгий JSON). Пусто — только регулярный разбор
+    model_lab_extractor: str = "anthropic/claude-sonnet-5.5"
+    lab_extractor_timeout_seconds: float = 90.0
     model_expert_1: str = "openai/gpt-6.2-sol"
     model_expert_2: str = "google/gemini-4-neon"
     model_expert_3: str = "deepseek/deepseek-v4-pro"
@@ -161,6 +164,7 @@ def load_runtime_llm_config() -> None:
         for field_name in (
             "openrouter_base_url",
             "model_interviewer",
+            "model_lab_extractor",
             "model_expert_1",
             "model_expert_2",
             "model_expert_3",
