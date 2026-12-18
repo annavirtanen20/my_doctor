@@ -39,22 +39,6 @@ import {
   UserIcon,
 } from "@/components/Icons";
 
-const DEMO_INVITRO_TEXT = `ООО "ИНВИТРО"
-ИНЗ: 984512309
-Пациент: Иванова Мария Сергеевна
-Дата рождения: 14.05.1988
-Телефон: +7 (916) 555-12-34
-Адрес: г. Москва, ул. Профсоюзная, д. 42, кв. 15
-Дата взятия: 10.12.2026
-
-Гемоглобин: 114 г/л (референс 117 - 155)
-Ферритин: 8.4 нг/мл (референс 15.0 - 150.0)
-ТТГ: 5.8 мЕд/л (референс 0.4 - 4.0)
-Т4 свободный: 12.1 пмоль/л (референс 9.0 - 19.05)
-25-OH витамин D: 37.4 нмоль/л (референс 75.0 - 250.0)
-С-реактивный белок: 1.2 мг/л (референс 0.0 - 5.0)
-Глюкоза: 4.9 ммоль/л (референс 4.1 - 5.9)`;
-
 type TabKey = "help" | "records" | "doctor" | "profile";
 
 function ingestResultText(doc: MedicalDoc): string {
@@ -600,10 +584,23 @@ export default function HomePage() {
                   </div>
                   <div>
                     <h2 className="text-lg font-bold text-slate-900">
-                      Добавьте анализы и обследования
+                      {documents.length === 0
+                        ? "Здесь пока пусто"
+                        : "Добавьте анализы и обследования"}
                     </h2>
                     <p className="text-sm text-slate-600 mt-1 max-w-xl">
-                      PDF-бланк из Инвитро, Гемотеста, Хеликса, KDL, протокол УЗИ, МРТ или КТ, выписка врача или фото бумажного документа. Из анализов берём показатели, из обследований и выписок — заключение врача. Ваши ФИО, телефон и адрес мы удаляем ещё до сохранения.
+                      {documents.length === 0
+                        ? "Загрузите первый документ, и мы соберём из него ваши показатели или заключение врача."
+                        : "Новые результаты добавятся к уже загруженным, а показатели выстроятся по датам."}
+                    </p>
+                    <ul className="mt-3 flex flex-wrap gap-2 text-xs font-medium text-slate-700">
+                      <li className="px-2.5 py-1 rounded-full bg-slate-100">Анализы из лаборатории</li>
+                      <li className="px-2.5 py-1 rounded-full bg-slate-100">УЗИ, МРТ, КТ</li>
+                      <li className="px-2.5 py-1 rounded-full bg-slate-100">Выписки и заключения врачей</li>
+                    </ul>
+                    <p className="mt-3 inline-flex items-center gap-1.5 text-xs text-emerald-800">
+                      <ShieldCheckIcon className="w-3.5 h-3.5 shrink-0" />
+                      ФИО, телефон и адрес удаляем ещё до сохранения
                     </p>
                   </div>
                 </div>
@@ -621,20 +618,6 @@ export default function HomePage() {
                   <span>{uploading ? "Распознаём…" : "Добавить документ"}</span>
                 </button>
                 {docPicker.element}
-
-                <button
-                  type="button"
-                  disabled={uploading}
-                  onClick={() =>
-                    handleIngestText(
-                      DEMO_INVITRO_TEXT,
-                      "Пример бланка Инвитро"
-                    )
-                  }
-                  className="px-4 py-2.5 rounded-xl bg-emerald-50 text-emerald-900 border border-emerald-200 text-sm font-semibold hover:bg-emerald-100 transition"
-                >
-                  Посмотреть на примере бланка
-                </button>
 
                 <button
                   type="button"
@@ -720,6 +703,7 @@ export default function HomePage() {
             )}
 
             {/* Documents Timeline */}
+            {documents.length > 0 && (
             <section className="bg-white border border-slate-200/90 rounded-3xl p-5 sm:p-7 shadow-sm">
               <div className="flex items-center justify-between mb-4">
                 <h3 className="text-base font-bold text-slate-900">
@@ -736,16 +720,7 @@ export default function HomePage() {
                 )}
               </div>
 
-              {documents.length === 0 ? (
-                <div className="text-center py-8 px-4 rounded-2xl bg-slate-50 border border-slate-100">
-                  <p className="text-sm font-medium text-slate-700">
-                    Документов пока нет
-                  </p>
-                  <p className="text-xs text-slate-500 mt-1">
-                    Загрузите PDF из лаборатории, протокол УЗИ или выписку, или посмотрите, как это работает, на примере бланка.
-                  </p>
-                </div>
-              ) : (
+              {(
                 <div className="space-y-3.5">
                   {documents.map((doc) => (
                     <div
@@ -824,6 +799,7 @@ export default function HomePage() {
                 </div>
               )}
             </section>
+            )}
           </div>
         )}
 
