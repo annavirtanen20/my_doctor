@@ -2,6 +2,12 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Always reserve space for the vertical scrollbar so the centered layout
+   doesn't shift sideways when a tab is briefly shorter than the screen. */
+html {
+  scrollbar-gutter: stable;
+}
+
 body {
   background-color: #f3f6f5;
   color: #0f172a;
