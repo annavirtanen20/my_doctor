@@ -16,3 +16,10 @@ body {
     background-color: #ffffff !important;
   }
 }
+
+/* Keep out-of-range lab highlighting in print/PDF (browsers drop backgrounds by default). */
+.lab-abnormal,
+.lab-abnormal * {
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}

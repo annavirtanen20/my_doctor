@@ -4,6 +4,15 @@ import React, { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { APP_NAME, apiFetch } from "@/lib/api";
 
+// Statuses the backend treats as out of range (lab_parser.ABNORMAL_STATUSES).
+// "unknown" (no reference range) is deliberately not highlighted.
+const DEVIATION: Record<string, string> = {
+  high: "↑ выше нормы",
+  low: "↓ ниже нормы",
+  critical: "‼ критично",
+  abnormal: "≠ отклонение",
+};
+
 export default function DoctorViewPage() {
   const params = useParams<{ token: string }>();
   const token = params?.token;
@@ -67,6 +76,12 @@ export default function DoctorViewPage() {
   }
 
   const pf = data.patient_facts || {};
+  // Out-of-range values first (stable sort keeps the backend order inside each group).
+  const rawBiomarkers: any[] = data.all_latest_biomarkers || [];
+  const biomarkers = [...rawBiomarkers].sort(
+    (a, b) => Number(!DEVIATION[a.status]) - Number(!DEVIATION[b.status])
+  );
+  const abnormalCount = biomarkers.filter((b) => DEVIATION[b.status]).length;
 
   return (
     <div className="max-w-4xl mx-auto p-4 sm:p-8 bg-white min-h-screen">
@@ -192,38 +207,79 @@ export default function DoctorViewPage() {
 
       {/* Biomarkers Table */}
       <div className="mb-6 p-4 rounded-xl border border-slate-200">
-        <h2 className="text-sm font-bold text-slate-900 mb-2">
-          Лабораторные показатели и динамика (нормализованные единицы)
-        </h2>
-        {data.all_latest_biomarkers?.length ? (
-          <table className="w-full text-xs text-left">
-            <thead>
-              <tr className="border-b border-slate-200 text-slate-500">
-                <th className="py-1.5">Показатель</th>
-                <th className="py-1.5">Последнее значение</th>
-                <th className="py-1.5">Референс</th>
-                <th className="py-1.5">Динамика по датам</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.all_latest_biomarkers.map((b: any) => (
-                <tr
-                  key={b.code}
-                  className={`border-b border-slate-100 ${
-                    b.status !== "normal" ? "bg-amber-50/70 font-medium" : ""
-                  }`}
-                >
-                  <td className="py-1.5">{b.name}</td>
-                  <td className="py-1.5">
-                    {b.latest_value} {b.unit}{" "}
-                    {b.status === "low" ? "↓" : b.status === "high" ? "↑" : ""}
-                  </td>
-                  <td className="py-1.5">{b.ref_range || "—"}</td>
-                  <td className="py-1.5 text-slate-600">{b.trend}</td>
+        <div className="flex items-start justify-between gap-3 flex-wrap mb-2">
+          <h2 className="text-sm font-bold text-slate-900">
+            Лабораторные показатели и динамика (нормализованные единицы)
+          </h2>
+          {biomarkers.length > 0 && (
+            <div
+              className={`text-xs font-bold px-2.5 py-1 rounded-lg border-2 ${
+                abnormalCount > 0
+                  ? "border-rose-700 bg-rose-50 text-rose-800"
+                  : "border-emerald-700 bg-emerald-50 text-emerald-800"
+              }`}
+            >
+              {abnormalCount > 0
+                ? `Вне референса: ${abnormalCount} из ${biomarkers.length}`
+                : `Все ${biomarkers.length} в пределах референса`}
+            </div>
+          )}
+        </div>
+        {biomarkers.length ? (
+          <>
+            <table className="w-full text-xs text-left">
+              <thead>
+                <tr className="border-b border-slate-200 text-slate-500">
+                  <th className="py-1.5 pl-2">Показатель</th>
+                  <th className="py-1.5">Последнее значение</th>
+                  <th className="py-1.5">Референс</th>
+                  <th className="py-1.5">Динамика по датам</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {biomarkers.map((b: any) => {
+                  const dev = DEVIATION[b.status as string];
+                  return (
+                    <tr
+                      key={b.code}
+                      className={
+                        dev
+                          ? "lab-abnormal border-b border-rose-200 bg-rose-100 text-rose-950"
+                          : "border-b border-slate-100"
+                      }
+                    >
+                      <td
+                        className={`py-1.5 pl-2 ${
+                          dev ? "border-l-4 border-rose-700 font-bold" : "border-l-4 border-transparent"
+                        }`}
+                      >
+                        {b.name}
+                      </td>
+                      <td className="py-1.5">
+                        <span className={dev ? "font-bold text-rose-800" : ""}>
+                          {b.latest_value} {b.unit}
+                        </span>
+                        {dev && (
+                          <span className="ml-1.5 inline-block whitespace-nowrap rounded border border-rose-800 bg-white px-1.5 py-px text-[11px] font-bold text-rose-800">
+                            {dev}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-1.5">{b.ref_range || "—"}</td>
+                      <td className={`py-1.5 ${dev ? "text-rose-900" : "text-slate-600"}`}>
+                        {b.trend}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            {abnormalCount > 0 && (
+              <p className="mt-2 text-[11px] text-slate-500">
+                Показатели вне референса выделены и стоят в начале таблицы: ↑ выше нормы, ↓ ниже нормы, ≠ качественное отклонение.
+              </p>
+            )}
+          </>
         ) : (
           <p className="text-xs text-slate-500">
             Лабораторные бланки ещё не загружены.
