@@ -15,7 +15,7 @@ import {
   TrendSeries,
 } from "@/lib/api";
 import { BiomarkerCard } from "@/components/BiomarkerCard";
-import { ConsiliumView } from "@/components/ConsiliumView";
+import { ConsiliumView, type CurrentConsult } from "@/components/ConsiliumView";
 import { EmergencyScreen, RedFlagInfo } from "@/components/EmergencyScreen";
 import { LoginSheet } from "@/components/LoginSheet";
 import {
@@ -90,6 +90,8 @@ export default function HomePage() {
   const [newAllergy, setNewAllergy] = useState("");
   const [medications, setMedications] = useState<MedicationItem[]>([{ name: "", dosage: "", schedule: "" }]);
   const [profile, setProfile] = useState<ProfileData | null>(null);
+  // Разбор, открытый на вкладке «Мне плохо»: к нему можно вернуться из «Для врача»
+  const [currentConsult, setCurrentConsult] = useState<CurrentConsult | null>(null);
   // «Нет» / «Не знаю» для пустых полей: без ответа поле считается «не заполнено»
   const [allergyStatus, setAllergyStatus] = useState<AnswerStatusInput>("unknown");
   const [chronicStatus, setChronicStatus] = useState<AnswerStatusInput>("unknown");
@@ -1127,8 +1129,9 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* МНЕ ПЛОХО: главный сценарий */}
-        {activeTab === "help" && (
+        {/* МНЕ ПЛОХО: главный сценарий. Не размонтируем при уходе на другие вкладки,
+            иначе пропадают введённый текст, ответы и результат. */}
+        <div hidden={activeTab !== "help"}>
           <ConsiliumView
             accountId={accountId}
             hasDocuments={documents.length > 0}
@@ -1136,8 +1139,9 @@ export default function HomePage() {
             onGoToRecords={() => goToTab("records")}
             onRedFlag={(rf) => openEmergency(rf)}
             onSos={() => openEmergency(null)}
+            onCurrentResultChange={setCurrentConsult}
           />
-        )}
+        </div>
 
         {/* TAB 4: лист для врача (вся логика в DoctorTab) */}
         {activeTab === "doctor" && (
@@ -1145,6 +1149,8 @@ export default function HomePage() {
             onToast={showToast}
             onGoToProfile={() => goToTab("profile")}
             onGoToRecords={() => goToTab("records")}
+            currentConsult={currentConsult}
+            onBackToConsult={() => goToTab("help")}
           />
         )}
       </main>

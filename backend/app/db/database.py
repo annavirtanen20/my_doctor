@@ -48,6 +48,12 @@ def init_db() -> None:
         if name not in account_cols:
             with engine.begin() as conn:
                 conn.execute(text(f"ALTER TABLE accounts ADD COLUMN {name} VARCHAR(16)"))
+    # Лист врача по ссылке: какое обращение показать и какие разделы скрыть
+    link_cols = {c["name"] for c in inspect(engine).get_columns("doctor_share_links")}
+    for name, col_type in {"consilium_session_id": "VARCHAR(36)", "hidden_sections": "JSON"}.items():
+        if name not in link_cols:
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE doctor_share_links ADD COLUMN {name} {col_type}"))
     # Вариант пола «Другой» убран из анкеты: старые записи переводим в «не указан».
     with engine.begin() as conn:
         conn.execute(text("UPDATE accounts SET sex = NULL WHERE sex = 'other'"))

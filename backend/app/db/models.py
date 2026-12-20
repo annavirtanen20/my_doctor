@@ -142,6 +142,9 @@ class DoctorShareLink(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked: Mapped[bool] = mapped_column(Boolean, default=False)
     views_count: Mapped[int] = mapped_column(Integer, default=0)
+    # Текущее обращение на листе (жалоба и ответы пациента, без выводов ИИ) и скрытые разделы
+    consilium_session_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    hidden_sections: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     account: Mapped[Account] = relationship(back_populates="share_links")

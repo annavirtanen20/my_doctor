@@ -193,11 +193,20 @@ export function useComplaintAttachments() {
     [processOne]
   );
 
+  /** Вернуть уже обезличенные вложения из черновика (после перезагрузки или возврата с листа). */
+  const restore = useCallback((saved: { label: string; shape: "tile" | "chip"; data: ConsiliumAttachment }[]) => {
+    setItems(saved.slice(0, MAX_ATTACHMENTS).map((x) => ({ id: nextId(), label: x.label, shape: x.shape, status: "ready" as const, data: x.data })));
+  }, []);
+
   return {
     items,
     error,
     setError,
     addFiles,
+    restore,
+    readyItems: items
+      .filter((x) => x.status === "ready" && x.data)
+      .map((x) => ({ label: x.label, shape: x.shape, data: x.data! })),
     remove: (id: string) => patch(id, null),
     clear: () => {
       setItems([]);

@@ -665,6 +665,11 @@ def create_doctor_share_link(
 ) -> DoctorShareOut:
     ensure_owner(payload.account_id, account)
 
+    if payload.consilium_session_id:
+        row = _own_session(db, account, payload.consilium_session_id)
+        if row.subject == "other":
+            # Ссылка открывает лист владельца: чужую жалобу к нему не пристёгиваем
+            raise HTTPException(status_code=400, detail="Для разбора другого человека ссылка не создаётся, используйте печать")
     token = secrets.token_urlsafe(24)
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=payload.ttl_minutes)
     link = DoctorShareLink(
@@ -672,6 +677,8 @@ def create_doctor_share_link(
         account_id=account.id,
         mode=payload.mode,
         expires_at=expires_at,
+        consilium_session_id=payload.consilium_session_id,
+        hidden_sections=sorted(set(payload.hidden_sections)) or None,
     )
     db.add(link)
     db.commit()
@@ -687,13 +694,83 @@ def _aware(dt: datetime) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-def _doctor_sheet_payload(db: Session, account: Account) -> dict[str, Any]:
+SHEET_SECTIONS = ("complaint", "answers", "allergies", "medications", "labs")
+
+
+def _parse_hidden_sections(raw: str | list[str] | None) -> set[str]:
+    items = raw.split(",") if isinstance(raw, str) else (raw or [])
+    return {x.strip() for x in items if x.strip() in SHEET_SECTIONS}
+
+
+def _current_complaint(row: ConsiliumSession, hidden: set[str]) -> dict[str, Any]:
+    """Жалоба и ответы на уточняющие вопросы со слов пациента. Выводов ИИ здесь нет."""
+    answers = [
+        {"question": str(q), "answer": str(a).strip()}
+        for q, a in (row.clarifications or {}).items()
+        if str(a).strip()
+    ]
+    return {
+        "date": row.created_at.isoformat() if row.created_at else None,
+        "subject": row.subject or "self",
+        "complaints": None if "complaint" in hidden else row.complaints,
+        "answers": [] if "answers" in hidden else answers,
+    }
+
+
+def _doctor_sheet_payload(
+    db: Session,
+    account: Account,
+    session_id: str | None = None,
+    hidden: set[str] | None = None,
+) -> dict[str, Any]:
     """
     Одностраничная клиническая выжимка для очного врача / бригады скорой.
     СТРОГОЕ ЮРИДИЧЕСКОЕ ТРЕБОВАНИЕ (Письмо Росздравнадзора № 02И-297/20):
     здесь НИКОГДА не выводятся гипотезы или советы ИИ-консилиума — только объективные
     факты из личного архива пациента (хроника, аллергии, лекарства, динамика анализов).
     """
+    hidden = set(hidden or ())
+    current = None
+    if session_id:
+        row = (
+            db.query(ConsiliumSession)
+            .filter(ConsiliumSession.id == session_id, ConsiliumSession.account_id == account.id)
+            .first()
+        )
+        if row is not None:
+            current = _current_complaint(row, hidden)
+    if current and current["subject"] == "other":
+        # Лист для другого человека: только его жалоба и ответы, ничего из медкарты владельца
+        return {
+            "legal_notice": (
+                "Жалобы и ответы на уточняющие вопросы со слов обратившегося. "
+                "Не содержит автоматических диагностических заключений ИИ."
+            ),
+            "for_other": True,
+            "hidden_sections": sorted(hidden),
+            "current_complaint": current,
+            "patient_facts": {},
+            "abnormal_biomarker_trends": [],
+            "all_latest_biomarkers": [],
+            "recent_clinical_notes": [],
+        }
+    payload = _owner_sheet_payload(db, account)
+    payload["current_complaint"] = current
+    payload["hidden_sections"] = sorted(hidden)
+    pf = payload["patient_facts"]
+    # Скрытые разделы убираем из данных, а не только со страницы: ссылка не должна их отдавать
+    if "allergies" in hidden:
+        pf["allergies"], pf["allergies_status"] = [], "hidden"
+    if "medications" in hidden:
+        pf["current_medications"], pf["medications_status"] = [], "hidden"
+    if "labs" in hidden:
+        payload["abnormal_biomarker_trends"] = []
+        payload["all_latest_biomarkers"] = []
+        payload["recent_clinical_notes"] = []
+    return payload
+
+
+def _owner_sheet_payload(db: Session, account: Account) -> dict[str, Any]:
     # Пересобираем сводку при открытии: врач видит актуальные анализы в текущем формате чисел
     account = _refresh_account_snapshot(db, account)
     snapshot = account.snapshot_json or {}
@@ -754,11 +831,18 @@ def list_doctor_share_links(
 
 @router.get("/doctor-sheet")
 def read_own_doctor_sheet(
+    session_id: str | None = None,
+    hide: str | None = None,
     db: Session = Depends(get_db),
     account: Account = Depends(get_current_account),
 ) -> dict[str, Any]:
-    """Лист для врача самому владельцу: показать с экрана или распечатать без публичной ссылки."""
-    return _doctor_sheet_payload(db, account)
+    """Лист для врача самому владельцу: показать с экрана или распечатать без публичной ссылки.
+
+    session_id — добавить жалобу и ответы из разбора; hide — разделы через запятую, которые не включать.
+    """
+    if session_id:
+        _own_session(db, account, session_id)  # 404 для чужого или удалённого разбора
+    return _doctor_sheet_payload(db, account, session_id, _parse_hidden_sections(hide))
 
 
 @router.get("/doctor-share/{token}")
@@ -789,7 +873,9 @@ def read_doctor_view(
         "mode": link.mode,
         "expires_at": exp.isoformat(),
         "views_count": link.views_count,
-        **_doctor_sheet_payload(db, account),
+        **_doctor_sheet_payload(
+            db, account, link.consilium_session_id, _parse_hidden_sections(link.hidden_sections)
+        ),
     }
 
 

@@ -5,6 +5,7 @@ import qrcode from "qrcode-generator";
 import { apiFetch } from "@/lib/api";
 import { CopyIcon, StethoscopeIcon } from "@/components/Icons";
 import { SHEET_NAME_KEY, countAbnormal } from "@/components/DoctorSheet";
+import type { CurrentConsult } from "@/components/ConsiliumView";
 
 interface ShareLink {
   token: string;
@@ -117,15 +118,56 @@ function StepTitle({ n, children }: { n: number; children: React.ReactNode }) {
  * 1) что увидит врач и ФИО, 2) как показать (экран, печать, ссылка), 3) действующие ссылки.
  * Сам лист (/doctor/[token]) — только документ для врача.
  */
+type SheetSection = "complaint" | "answers" | "allergies" | "medications" | "labs";
+const HIDDEN_KEY = "web_doctor_sheet_hidden";
+
 export function DoctorTab({
   onToast,
   onGoToProfile,
   onGoToRecords,
+  currentConsult,
+  onBackToConsult,
 }: {
   onToast: (type: "ok" | "err", text: string) => void;
   onGoToProfile: () => void;
   onGoToRecords: () => void;
+  /** Разбор, открытый на вкладке «Мне плохо» (жалоба и ответы попадут на лист) */
+  currentConsult?: CurrentConsult | null;
+  onBackToConsult?: () => void;
 }) {
+  // Что не включать в лист. Только на время вкладки браузера.
+  const [hidden, setHidden] = useState<SheetSection[]>([]);
+  useEffect(() => {
+    try {
+      const raw = window.sessionStorage.getItem(HIDDEN_KEY);
+      if (raw) setHidden(JSON.parse(raw));
+    } catch {
+      // нет доступа к sessionStorage
+    }
+  }, []);
+  function toggleSection(key: SheetSection) {
+    setHidden((prev) => {
+      const next = prev.includes(key) ? prev.filter((x) => x !== key) : [...prev, key];
+      try {
+        window.sessionStorage.setItem(HIDDEN_KEY, JSON.stringify(next));
+      } catch {
+        // не страшно: выбор просто не переживёт перезагрузку
+      }
+      return next;
+    });
+  }
+  // Жалобу «для другого» к листу владельца не пристёгиваем: у неё свой лист
+  const consultForSheet = currentConsult && currentConsult.subject === "self" ? currentConsult : null;
+  const effectiveHidden = hidden.filter((x) => consultForSheet || (x !== "complaint" && x !== "answers"));
+  const withConsult = !!consultForSheet && !(effectiveHidden.includes("complaint") && effectiveHidden.includes("answers"));
+  function previewHref(print: boolean): string {
+    const q = new URLSearchParams();
+    if (withConsult) q.set("session", consultForSheet!.sessionId);
+    if (effectiveHidden.length) q.set("hide", effectiveHidden.join(","));
+    if (print) q.set("print", "1");
+    const qs = q.toString();
+    return `/doctor/preview${qs ? `?${qs}` : ""}`;
+  }
   const [sheet, setSheet] = useState<any | null>(null);
   const [links, setLinks] = useState<ShareLink[] | null>(null);
   const [name, setName] = useState("");
@@ -158,7 +200,12 @@ export function DoctorTab({
     try {
       const res = await apiFetch<ShareLink>("/doctor-share", {
         method: "POST",
-        body: JSON.stringify({ mode: "doctor_view", ttl_minutes: ttlMinutes }),
+        body: JSON.stringify({
+          mode: "doctor_view",
+          ttl_minutes: ttlMinutes,
+          consilium_session_id: withConsult ? consultForSheet!.sessionId : null,
+          hidden_sections: effectiveHidden,
+        }),
       });
       setChoosingTtl(false);
       setFreshToken(res.token);
@@ -217,6 +264,25 @@ export function DoctorTab({
 
   return (
     <div className="space-y-6">
+      {currentConsult && onBackToConsult && (
+        <div className="rounded-2xl bg-teal-50 border border-teal-200 px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-teal-950">
+              Открыт разбор{currentConsult.subject === "other" ? " для другого человека" : ""}
+            </p>
+            {currentConsult.complaints && (
+              <p className="text-sm text-slate-700 line-clamp-1 break-words">{currentConsult.complaints}</p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onBackToConsult}
+            className="shrink-0 self-start sm:self-center min-h-[44px] px-4 rounded-xl bg-white border border-teal-300 text-sm font-semibold text-teal-900 hover:bg-teal-100"
+          >
+            ← Вернуться к разбору
+          </button>
+        </div>
+      )}
       <section className={card}>
         <div className="flex items-start gap-3.5">
           <div className="w-11 h-11 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
@@ -225,7 +291,7 @@ export function DoctorTab({
           <div>
             <h2 className="text-lg font-bold text-slate-900">Лист для врача</h2>
             <p className="text-sm text-slate-600 mt-1 leading-relaxed">
-              Одна страница A4: аллергии, лекарства и анализы, без выводов ИИ.
+              Одна страница A4: жалоба, аллергии, лекарства и анализы, без выводов ИИ.
             </p>
           </div>
         </div>
@@ -271,6 +337,64 @@ export function DoctorTab({
             </button>
           </p>
         )}
+        <fieldset className="space-y-2">
+          <legend className="text-sm font-semibold text-slate-800 mb-1.5">Что включить в лист</legend>
+          {currentConsult?.subject === "other" && (
+            <p className="text-xs text-slate-600">
+              Открытый разбор сделан для другого человека, поэтому его жалоба сюда не попадёт. Его лист с жалобами и
+              ответами:{" "}
+              <a
+                href={`/doctor/preview?session=${encodeURIComponent(currentConsult.sessionId)}`}
+                className="font-semibold text-teal-800 underline"
+              >
+                открыть
+              </a>
+              .
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {(
+              [
+                ...(consultForSheet
+                  ? ([
+                      ["complaint", "Жалоба"],
+                      ["answers", "Ответы на вопросы"],
+                    ] as [SheetSection, string][])
+                  : []),
+                ["allergies", "Аллергии"],
+                ["medications", "Лекарства"],
+                ["labs", "Анализы и исследования"],
+              ] as [SheetSection, string][]
+            ).map(([key, label]) => {
+              const on = !effectiveHidden.includes(key);
+              return (
+                <label
+                  key={key}
+                  className={`inline-flex items-center gap-2 min-h-[40px] px-3 rounded-xl border text-sm cursor-pointer ${
+                    on ? "border-teal-300 bg-teal-50 text-teal-950" : "border-slate-300 bg-white text-slate-500"
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={on}
+                    onChange={() => toggleSection(key)}
+                    className="w-4 h-4 accent-teal-700"
+                  />
+                  {label}
+                </label>
+              );
+            })}
+          </div>
+          {consultForSheet ? (
+            <p className="text-xs text-slate-500">
+              Жалоба и ответы берутся из открытого разбора, без выводов ИИ.
+            </p>
+          ) : (
+            <p className="text-xs text-slate-500">
+              Чтобы добавить на лист текущую жалобу, сначала пройдите разбор на вкладке «Мне плохо».
+            </p>
+          )}
+        </fieldset>
         <div>
           <label className="block text-xs font-medium text-slate-600 mb-1">
             ФИО на листе (необязательно). Хранится только на этом устройстве, на сервер не передаётся.
@@ -289,11 +413,11 @@ export function DoctorTab({
       <section className={card}>
         <StepTitle n={2}>Как показать врачу</StepTitle>
         <div className="flex flex-wrap gap-3">
-          <a href="/doctor/preview" className={`${option} border-slate-300 bg-white hover:bg-slate-50`}>
+          <a href={previewHref(false)} className={`${option} border-slate-300 bg-white hover:bg-slate-50`}>
             <div className="text-sm font-bold text-slate-900">Показать с экрана</div>
             <div className="text-xs text-slate-500 mt-0.5">Открыть лист на весь экран</div>
           </a>
-          <a href="/doctor/preview?print=1" className={`${option} border-slate-300 bg-white hover:bg-slate-50`}>
+          <a href={previewHref(true)} className={`${option} border-slate-300 bg-white hover:bg-slate-50`}>
             <div className="text-sm font-bold text-slate-900">Распечатать / PDF</div>
             <div className="text-xs text-slate-500 mt-0.5">Без создания ссылки</div>
           </a>

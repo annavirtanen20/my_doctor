@@ -14,12 +14,25 @@ export default function DoctorSheetPreviewPage() {
   const [data, setData] = useState<any | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [patientName, setPatientName] = useState("");
+  const [backHref, setBackHref] = useState("/?tab=doctor");
 
   useEffect(() => {
-    setPatientName(window.localStorage.getItem(SHEET_NAME_KEY) || "");
+    // ?session=<id> — добавить жалобу и ответы из разбора; ?hide=allergies,labs — не включать разделы
+    const params = new URLSearchParams(window.location.search);
+    const q = new URLSearchParams();
+    const session = params.get("session");
+    const hide = params.get("hide");
+    if (session) q.set("session_id", session);
+    if (hide) q.set("hide", hide);
+    const qs = q.toString();
     ensureSession()
-      .then(() => apiFetch<any>("/doctor-sheet"))
-      .then(setData)
+      .then(() => apiFetch<any>(`/doctor-sheet${qs ? `?${qs}` : ""}`))
+      .then((d) => {
+        // Лист для другого человека: ФИО владельца на него не ставим, назад — к разбору
+        if (d?.for_other) setBackHref("/");
+        else setPatientName(window.localStorage.getItem(SHEET_NAME_KEY) || "");
+        setData(d);
+      })
       .catch((err) => setError(apiErrorMessage(err, "Не получилось загрузить лист. Обновите страницу.")));
   }, []);
 
@@ -36,8 +49,8 @@ export default function DoctorSheetPreviewPage() {
     <>
       <div className="no-print sticky top-0 z-10 bg-white/95 backdrop-blur border-b border-slate-200">
         <div className="max-w-4xl mx-auto px-4 sm:px-8 py-2.5">
-          <Link href="/?tab=doctor" className="text-sm font-semibold text-teal-800 hover:underline">
-            ← Назад
+          <Link href={backHref} className="text-sm font-semibold text-teal-800 hover:underline">
+            {backHref === "/" ? "← К разбору" : "← Назад"}
           </Link>
         </div>
       </div>

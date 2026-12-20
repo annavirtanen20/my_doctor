@@ -121,10 +121,17 @@ class DocumentConfirmRequest(BaseModel):
     items: list[BiomarkerConfirmItem]
 
 
+# Разделы листа для врача, которые пациент может не включать перед печатью или отправкой
+SheetSection = Literal["complaint", "answers", "allergies", "medications", "labs"]
+
+
 class DoctorShareCreateRequest(BaseModel):
     account_id: str | None = None  # устарело: аккаунт берётся из сессии
     mode: Literal["doctor_view", "emergency_ice"] = "doctor_view"
     ttl_minutes: int = Field(default=60, ge=15, le=10080)
+    # Текущее обращение для листа: жалоба и ответы пациента (без выводов ИИ)
+    consilium_session_id: str | None = Field(default=None, max_length=36)
+    hidden_sections: list[SheetSection] = Field(default_factory=list)
 
 
 class DoctorShareOut(BaseModel):

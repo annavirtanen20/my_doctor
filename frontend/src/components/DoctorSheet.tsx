@@ -88,16 +88,22 @@ export function DoctorSheet({
   const abnormalCount = biomarkers.filter((b) => DEVIATION[b.status]).length;
   const name = (patientName || "").trim();
   const notes: any[] = data.recent_clinical_notes || [];
+  // Разделы, которые пациент решил не включать, и лист для другого человека (только жалобы)
+  const hidden = new Set<string>(data.hidden_sections || []);
+  const forOther = !!data.for_other;
+  const cc = data.current_complaint;
+  const ccAnswers: { question: string; answer: string }[] = cc?.answers || [];
+  const showAllergies = !hidden.has("allergies");
 
   return (
     <div className="max-w-4xl mx-auto px-3 py-4 sm:p-8 bg-white min-h-screen break-words overflow-x-hidden print:overflow-visible">
       <div className="flex items-start justify-between gap-3 border-b border-slate-300 pb-4 mb-5">
         <div className="min-w-0">
           <div className="text-xs uppercase tracking-wider font-semibold text-teal-800">
-            {APP_NAME} • Выписка из архива пациента
+            {APP_NAME} • {forOther ? "Со слов обратившегося" : "Выписка из архива пациента"}
           </div>
           <h1 className="text-lg sm:text-xl font-bold text-slate-900 mt-1">
-            Сводка анамнеза и лабораторной динамики
+            {forOther ? "Жалобы и ответы на уточняющие вопросы" : "Сводка анамнеза и лабораторной динамики"}
           </h1>
           {name && (
             <div className="text-sm font-semibold text-slate-800 mt-1">Пациент: {name}</div>
@@ -113,8 +119,32 @@ export function DoctorSheet({
         </button>
       </div>
 
+      {/* Текущее обращение: слова пациента и его ответы, без выводов ИИ */}
+      {cc && (cc.complaints || ccAnswers.length > 0) && (
+        <div className="mb-5 p-4 rounded-xl border-2 border-slate-300 break-inside-avoid">
+          <h2 className="text-sm font-bold text-slate-900 mb-2">
+            Текущее обращение{cc.date ? ` от ${ruDate(cc.date)}` : ""} (со слов пациента)
+          </h2>
+          {cc.complaints && (
+            <p className="text-sm text-slate-900 leading-relaxed whitespace-pre-line">{cc.complaints}</p>
+          )}
+          {ccAnswers.length > 0 && (
+            <dl className="mt-3 space-y-1.5 text-xs">
+              {ccAnswers.map((a, idx) => (
+                <div key={idx} className="break-inside-avoid">
+                  <dt className="text-slate-500">{a.question}</dt>
+                  <dd className="text-slate-900 font-medium">{a.answer}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+        </div>
+      )}
+
+      {!forOther && (
+      <>
       {/* Patient Core Facts & Allergies */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-5">
+      <div className={`grid grid-cols-1 gap-3 mb-5 ${showAllergies ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
         <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 text-xs space-y-1">
           <div className="font-semibold text-slate-900">Антропометрия</div>
           <div>Пол: {pf.sex === "female" ? "Женский" : pf.sex === "male" ? "Мужской" : "не указан"}</div>
@@ -126,6 +156,7 @@ export function DoctorSheet({
           </div>
         </div>
 
+        {showAllergies && (
         <div className="p-3.5 rounded-xl border border-rose-300 bg-rose-50/70 text-xs space-y-1">
           <div className="font-bold text-rose-950 uppercase">
             Аллергии и непереносимость
@@ -142,6 +173,7 @@ export function DoctorSheet({
             </div>
           )}
         </div>
+        )}
 
         <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 text-xs space-y-1">
           <div className="font-semibold text-slate-900">
@@ -162,6 +194,7 @@ export function DoctorSheet({
       </div>
 
       {/* Constant Medications */}
+      {!hidden.has("medications") && (
       <div className="mb-5 p-4 rounded-xl border border-slate-200">
         <h2 className="text-sm font-bold text-slate-900 mb-2">
           Постоянно принимаемые препараты и добавки (со слов пациента)
@@ -203,6 +236,10 @@ export function DoctorSheet({
           </p>
         )}
       </div>
+      )}
+
+      {!hidden.has("labs") && (
+      <>
 
       {/* МРТ, УЗИ, КТ, выписки: заключения врачей, самые свежие сверху */}
       {notes.length > 0 && (
@@ -360,9 +397,16 @@ export function DoctorSheet({
         )}
       </div>
 
+      </>
+      )}
+      </>
+      )}
+
       <footer className="border-t border-slate-200 pt-3 text-[11px] text-slate-500 flex items-center justify-between flex-wrap gap-2">
         <span>
-          Сводка сформирована автоматически из загруженных бланков пациента в сервисе{" "}
+          {forOther
+            ? "Составлено со слов обратившегося в сервисе"
+            : "Сводка сформирована автоматически из загруженных бланков пациента в сервисе"}{" "}
           <b>{APP_NAME}</b>.
         </span>
         {expiresAt && (

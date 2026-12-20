@@ -13,6 +13,15 @@ import type { RedFlagInfo } from "@/components/EmergencyScreen";
 import { AttachmentBar, useComplaintAttachments } from "@/components/AttachmentPicker";
 import { VoiceInputButton } from "@/components/VoiceInput";
 import { ConsiliumHistory, formatHistoryDate, type HistoryItem } from "@/components/ConsiliumHistory";
+import { clearDraft, draftHasContent, loadDraft, saveDraft, type ConsultDraft } from "@/lib/consultDraft";
+
+/** Разбор на экране результата: для плашки «Вернуться к разбору» и жалобы на листе врача. */
+export interface CurrentConsult {
+  sessionId: string;
+  subject: "self" | "other";
+  complaints: string;
+  createdAt: string | null;
+}
 
 interface Props {
   accountId: string;
@@ -21,6 +30,8 @@ interface Props {
   onGoToRecords: () => void;
   onRedFlag: (rf: RedFlagInfo) => void;
   onSos: () => void;
+  /** Сообщает странице, какой разбор сейчас на экране (или что его нет) */
+  onCurrentResultChange?: (c: CurrentConsult | null) => void;
 }
 
 type Stage = "input" | "interview" | "loading" | "result";
@@ -117,6 +128,7 @@ export function ConsiliumView({
   onGoToRecords,
   onRedFlag,
   onSos,
+  onCurrentResultChange,
 }: Props) {
   const [stage, setStage] = useState<Stage>("input");
   const [complaints, setComplaints] = useState("");
@@ -144,6 +156,10 @@ export function ConsiliumView({
   const [outcomeBusy, setOutcomeBusy] = useState(false);
   const [outcomeMsg, setOutcomeMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const att = useComplaintAttachments();
+  // Черновик из sessionStorage (после перезагрузки): спрашиваем «Продолжить / Начать заново»
+  const [pendingDraft, setPendingDraft] = useState<ConsultDraft | null>(null);
+  const [draftReady, setDraftReady] = useState(false);
+  const draftAccountRef = useRef<string>("");
   const topRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
 
@@ -173,6 +189,99 @@ export function ConsiliumView({
   useEffect(() => {
     if (accountId) void loadHistory();
   }, [accountId]);
+
+  // Восстановление черновика. При смене аккаунта (выход, вход другим) прежнее обращение убираем.
+  useEffect(() => {
+    if (!accountId) return;
+    const prev = draftAccountRef.current;
+    draftAccountRef.current = accountId;
+    if (prev && prev !== accountId) {
+      resetAll();
+      clearDraft();
+      setPendingDraft(null);
+      setDraftReady(true);
+      return;
+    }
+    if (prev) return;
+    const d = loadDraft(accountId);
+    if (draftHasContent(d)) {
+      if (d!.stage === "result" && d!.sessionId) {
+        // Возврат с листа для врача: сразу показываем тот же разбор
+        apiFetch<any>(`/consilium/history/${d!.sessionId}`)
+          .then((res) => {
+            setSubject(d!.subject);
+            setComplaints(d!.complaints);
+            setQuestions(d!.questions);
+            setAnswers(d!.answers);
+            att.restore(d!.attachments);
+            showResult(res, d!.viewingPast);
+          })
+          .catch(() => clearDraft())
+          .finally(() => setDraftReady(true));
+        return;
+      }
+      setPendingDraft(d);
+    }
+    setDraftReady(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountId]);
+
+  function continueDraft() {
+    const d = pendingDraft;
+    if (!d) return;
+    setPendingDraft(null);
+    setComplaints(d.complaints);
+    setSubject(d.subject);
+    setQuestions(d.questions);
+    setAnswers(d.answers);
+    setQIndex(Math.min(d.qIndex, Math.max(0, d.questions.length - 1)));
+    att.restore(d.attachments);
+    setStage(d.stage === "interview" && d.questions.length ? "interview" : "input");
+  }
+
+  function discardDraft() {
+    setPendingDraft(null);
+    clearDraft();
+  }
+
+  // Сохранение черновика при каждом изменении (пока висит вопрос о старом черновике, его не затираем)
+  useEffect(() => {
+    if (!draftReady || !accountId || pendingDraft) return;
+    const draft: ConsultDraft = {
+      v: 1,
+      accountId,
+      savedAt: Date.now(),
+      complaints,
+      subject,
+      stage: stage === "loading" ? (questions.length ? "interview" : "input") : stage,
+      questions,
+      answers,
+      qIndex: stage === "loading" ? Math.max(0, questions.length - 1) : qIndex,
+      sessionId: stage === "result" ? result?.session_id || null : null,
+      viewingPast,
+      attachments: att.readyItems,
+    };
+    if (draftHasContent(draft)) saveDraft(draft);
+    else clearDraft();
+    // att.items — состояние хука, att.readyItems выводится из него
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftReady, accountId, pendingDraft, complaints, subject, stage, questions, answers, qIndex, result, viewingPast, att.items]);
+
+  // Странице нужен текущий разбор: плашка «Вернуться к разбору» и жалоба на листе врача
+  useEffect(() => {
+    if (!onCurrentResultChange) return;
+    if (stage === "result" && result?.session_id) {
+      onCurrentResultChange({
+        sessionId: result.session_id,
+        subject: result.subject === "other" ? "other" : "self",
+        complaints: result.complaints || complaints,
+        createdAt: result.created_at || null,
+      });
+    } else {
+      onCurrentResultChange(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stage, result]);
 
   // Общая подготовка экрана результата: новый разбор или открытый из «Моих разборов»
   function showResult(res: any, past: boolean) {
@@ -410,6 +519,41 @@ export function ConsiliumView({
               Опишите своими словами. Подскажем, насколько это срочно, что делать сейчас и к какому врачу идти.
             </p>
           </div>
+          {pendingDraft && (
+            <div role="status" className="rounded-2xl border-2 border-teal-200 bg-teal-50 p-4 flex flex-col gap-3">
+              <div>
+                <p className="text-base font-bold text-slate-900">
+                  У вас есть незаконченное обращение
+                  {pendingDraft.subject === "other" ? " (для другого человека)" : ""}
+                </p>
+                {pendingDraft.complaints.trim() && (
+                  <p className="text-sm text-slate-700 mt-1 line-clamp-2 break-words">«{pendingDraft.complaints.trim()}»</p>
+                )}
+                {pendingDraft.stage === "interview" && pendingDraft.questions.length > 0 && (
+                  <p className="text-sm text-slate-600 mt-0.5">
+                    Остановились на вопросе {Math.min(pendingDraft.qIndex + 1, pendingDraft.questions.length)} из{" "}
+                    {pendingDraft.questions.length}
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={continueDraft}
+                  className="min-h-[44px] px-5 rounded-xl bg-teal-700 text-white text-base font-semibold hover:bg-teal-800"
+                >
+                  Продолжить
+                </button>
+                <button
+                  type="button"
+                  onClick={discardDraft}
+                  className="min-h-[44px] px-5 rounded-xl border border-slate-300 bg-white text-base font-semibold text-slate-800 hover:bg-slate-50"
+                >
+                  Начать заново
+                </button>
+              </div>
+            </div>
+          )}
           <label htmlFor="complaints" className="sr-only">
             Опишите симптомы
           </label>
@@ -940,14 +1084,23 @@ export function ConsiliumView({
               </>
             )}
             {resultForOther ? (
-              <button
-                type="button"
-                onClick={handleCopyResult}
-                className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-2xl bg-teal-700 text-white text-base font-bold hover:bg-teal-800"
-              >
-                <CopyIcon className="w-5 h-5" />
-                {copiedResult ? "Скопировано" : "Скопировать разбор"}
-              </button>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <a
+                  href={`/doctor/preview?session=${encodeURIComponent(result?.session_id || "")}`}
+                  className="flex-1 min-h-[48px] inline-flex items-center justify-center gap-2 rounded-2xl bg-teal-700 text-white text-base font-bold hover:bg-teal-800"
+                >
+                  <FileMedicalIcon className="w-5 h-5" />
+                  Лист для врача: жалобы и ответы
+                </a>
+                <button
+                  type="button"
+                  onClick={handleCopyResult}
+                  className="flex-1 min-h-[48px] inline-flex items-center justify-center gap-2 rounded-2xl border border-slate-300 bg-white text-base font-semibold text-slate-800 hover:bg-slate-50"
+                >
+                  <CopyIcon className="w-5 h-5" />
+                  {copiedResult ? "Скопировано" : "Скопировать разбор"}
+                </button>
+              </div>
             ) : (
               <button
                 type="button"
@@ -962,8 +1115,8 @@ export function ConsiliumView({
 
           {resultForOther ? (
             <p className="rounded-2xl bg-slate-100 px-4 py-3 text-sm text-slate-700">
-              Этот разбор не попадёт в вашу медкарту, а лист для врача собирается из вашего профиля и ваших
-              анализов, поэтому для другого человека он не подходит. Чтобы передать результат, скопируйте разбор.
+              Этот разбор не попадёт в вашу медкарту. На листе для врача будут только жалобы и ответы на вопросы,
+              без вашего профиля и анализов.
             </p>
           ) : (
           <section
