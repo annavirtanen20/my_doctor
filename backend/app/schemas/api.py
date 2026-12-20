@@ -14,6 +14,10 @@ class MedicationItem(BaseModel):
     schedule: str = Field(default="", description="Режим приёма")
 
 
+AnswerStatusIn = Literal["unknown", "none", "dont_know"]
+AnswerStatus = Literal["unknown", "none", "listed", "dont_know"]
+
+
 class ProfileUpsertRequest(BaseModel):
     account_id: str | None = None
     birth_year: int | None = Field(default=None, ge=1910, le=2026)
@@ -27,6 +31,10 @@ class ProfileUpsertRequest(BaseModel):
     current_medications: list[MedicationItem] = Field(default_factory=list)
     family_history: list[str] = Field(default_factory=list)
     emergency_contact_note: str | None = None
+    # «Нет» / «Не знаю» для пустых списков. Не прислано — статус не меняется.
+    allergies_status: AnswerStatusIn | None = None
+    chronic_status: AnswerStatusIn | None = None
+    medications_status: AnswerStatusIn | None = None
 
     @field_validator("sex", mode="before")
     @classmethod
@@ -55,6 +63,9 @@ class ProfileResponse(BaseModel):
     current_medications: list[dict[str, Any]]
     family_history: list[str]
     emergency_contact_note: str | None
+    allergies_status: AnswerStatus = "unknown"
+    chronic_status: AnswerStatus = "unknown"
+    medications_status: AnswerStatus = "unknown"
     snapshot_json: dict[str, Any]
 
 

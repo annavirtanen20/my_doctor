@@ -52,14 +52,50 @@ function QrCode({ text }: { text: string }) {
   );
 }
 
-function Stat({ value, label, alert }: { value: number | string; label: string; alert?: boolean }) {
+/** Ответ «нет» или «не знаю» — поле заполнено, хотя список пуст. */
+function isAnswered(status: string | undefined): boolean {
+  return status === "none" || status === "dont_know";
+}
+
+/** Короткая подпись в карточке сводки вместо «0». */
+function answerShort(status: string | undefined): string {
+  if (status === "none") return "нет";
+  if (status === "dont_know") return "не знаю";
+  return "не указано";
+}
+
+function unansweredText(fields: string[]): string {
+  const list =
+    fields.length === 1 ? fields[0] : `${fields.slice(0, -1).join(", ")} и ${fields[fields.length - 1]}`;
+  const text = `Не указаны ${list}.`;
+  return text;
+}
+
+function Stat({
+  value,
+  label,
+  alert,
+  muted,
+}: {
+  value: number | string;
+  label: string;
+  alert?: boolean;
+  muted?: boolean;
+}) {
+  const isWord = typeof value === "string" && value !== "…";
   return (
     <div
       className={`rounded-xl border px-3 py-2.5 ${
-        alert ? "bg-rose-50 border-rose-200" : "bg-slate-50 border-slate-200"
+        alert ? "bg-rose-50 border-rose-200" : muted ? "bg-white border-dashed border-slate-300" : "bg-slate-50 border-slate-200"
       }`}
     >
-      <div className={`text-lg font-bold ${alert ? "text-rose-800" : "text-slate-900"}`}>{value}</div>
+      <div
+        className={`${isWord ? "text-base" : "text-lg"} font-bold ${
+          alert ? "text-rose-800" : muted ? "text-slate-500" : "text-slate-900"
+        }`}
+      >
+        {value}
+      </div>
       <div className="text-xs text-slate-600">{label}</div>
     </div>
   );
@@ -167,6 +203,12 @@ export function DoctorTab({
   const allergies = pf.allergies?.length || 0;
   const meds = pf.current_medications?.length || 0;
   const studies = sheet?.recent_clinical_notes?.length || 0;
+  // Поля, по которым пациент ничего не ответил (пустой список без «Нет» / «Не знаю»)
+  const unanswered = [
+    !(pf.chronic_conditions?.length) && !isAnswered(pf.chronic_status) ? "хронические болезни" : null,
+    !allergies && !isAnswered(pf.allergies_status) ? "аллергии" : null,
+    !meds && !isAnswered(pf.medications_status) ? "лекарства" : null,
+  ].filter(Boolean) as string[];
   const canShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
 
   const card = "bg-white border border-slate-200/90 rounded-3xl p-5 sm:p-7 shadow-sm space-y-4";
@@ -192,31 +234,43 @@ export function DoctorTab({
       {/* 1. Что увидит врач */}
       <section className={card}>
         <StepTitle n={1}>Что увидит врач</StepTitle>
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-          <Stat value={sheet ? allergies : "…"} label={plural(allergies, "аллергия", "аллергии", "аллергий")} />
-          <Stat value={sheet ? meds : "…"} label={plural(meds, "лекарство", "лекарства", "лекарств")} />
+        <div className={`grid grid-cols-2 gap-2.5 ${!sheet || total > 0 ? "sm:grid-cols-5" : "sm:grid-cols-4"}`}>
+          <Stat
+            value={!sheet ? "…" : allergies > 0 ? allergies : answerShort(pf.allergies_status)}
+            label={allergies > 0 ? plural(allergies, "аллергия", "аллергии", "аллергий") : "аллергии"}
+            muted={!!sheet && allergies === 0 && !isAnswered(pf.allergies_status)}
+          />
+          <Stat
+            value={!sheet ? "…" : meds > 0 ? meds : answerShort(pf.medications_status)}
+            label={meds > 0 ? plural(meds, "лекарство", "лекарства", "лекарств") : "лекарства"}
+            muted={!!sheet && meds === 0 && !isAnswered(pf.medications_status)}
+          />
           <Stat
             value={sheet ? studies : "…"}
             label="МРТ, УЗИ, выписки"
           />
           <Stat value={sheet ? total : "…"} label={plural(total, "анализ", "анализа", "анализов")} />
-          <Stat value={sheet ? abnormal : "…"} label="вне нормы" alert={abnormal > 0} />
+          {/* Без анализов «0 вне нормы» звучит как «всё в норме»: в этом случае счётчика нет */}
+          {(!sheet || total > 0) && (
+            <Stat value={sheet ? abnormal : "…"} label="вне нормы" alert={abnormal > 0} />
+          )}
         </div>
-        {sheet && (allergies === 0 && meds === 0 ? (
+        {sheet && unanswered.length > 0 && (
           <p className="text-xs text-slate-600">
-            Аллергии и лекарства не указаны.{" "}
+            {unansweredText(unanswered)} На листе будет «Нет данных».{" "}
             <button type="button" onClick={onGoToProfile} className="font-semibold text-teal-800 underline">
-              Заполнить профиль
+              Указать
             </button>
           </p>
-        ) : total === 0 && studies === 0 ? (
+        )}
+        {sheet && total === 0 && studies === 0 && (
           <p className="text-xs text-slate-600">
             Анализов пока нет.{" "}
             <button type="button" onClick={onGoToRecords} className="font-semibold text-teal-800 underline">
               Загрузить бланк
             </button>
           </p>
-        ) : null)}
+        )}
         <div>
           <label className="block text-xs font-medium text-slate-600 mb-1">
             ФИО на листе (необязательно). Хранится только на этом устройстве, на сервер не передаётся.

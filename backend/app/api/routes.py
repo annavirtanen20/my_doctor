@@ -74,7 +74,13 @@ from app.services.lab_parser import (
 from app.services.lab_extractor import extract_lab_results
 from app.services.ocr import ocr_available
 from app.services.pii_ner import PiiServiceUnavailable
-from app.services.profile_fields import normalize_blood_type, normalize_sex
+from app.services.profile_fields import (
+    ANSWER_STATUS_FIELDS,
+    answer_statuses,
+    normalize_blood_type,
+    normalize_sex,
+    resolve_answer_status,
+)
 from app.services.pii_scrubber import (
     scrub_document_text,
     scrub_image_document_in_memory,
@@ -111,6 +117,7 @@ def _account_to_profile_response(account: Account) -> ProfileResponse:
         current_medications=account.current_medications or [],
         family_history=account.family_history or [],
         emergency_contact_note=account.emergency_contact_note,
+        **answer_statuses(account, filter_meaningful_items),
         snapshot_json=account.snapshot_json or {},
     )
 
@@ -298,6 +305,22 @@ def upsert_profile(
         [scrub_text_pii(x).scrubbed_text for x in payload.surgeries if x.strip()]
     )
     account.current_medications = [m.model_dump() for m in payload.current_medications if m.name.strip()]
+    raw_by_field = {
+        "allergies": payload.allergies,
+        "chronic_conditions": payload.chronic_conditions,
+        "current_medications": [m.name for m in payload.current_medications],
+    }
+    for list_field, status_field in ANSWER_STATUS_FIELDS.items():
+        setattr(
+            account,
+            status_field,
+            resolve_answer_status(
+                getattr(account, list_field),
+                getattr(payload, status_field) if status_field in payload.model_fields_set else None,
+                getattr(account, status_field),
+                raw_by_field[list_field],
+            ),
+        )
     account.family_history = filter_meaningful_items(
         [scrub_text_pii(x).scrubbed_text for x in payload.family_history if x.strip()]
     )
@@ -693,6 +716,8 @@ def _doctor_sheet_payload(db: Session, account: Account) -> dict[str, Any]:
             "current_medications": account.current_medications or [],
             "family_history": account.family_history or [],
             "emergency_contact_note": account.emergency_contact_note,
+            # unknown — не заполнено, none — «нет» со слов пациента, dont_know — пациент не знает
+            **answer_statuses(account, filter_meaningful_items),
         },
         "abnormal_biomarker_trends": snapshot.get("abnormal_biomarker_trends", []),
         "all_latest_biomarkers": snapshot.get("all_latest_biomarkers", []),

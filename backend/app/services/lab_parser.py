@@ -5,7 +5,7 @@ from datetime import date, datetime
 import re
 from typing import Any
 
-from app.services.profile_fields import normalize_blood_type, normalize_sex
+from app.services.profile_fields import answer_statuses, normalize_blood_type, normalize_sex
 
 
 @dataclass(frozen=True)
@@ -834,6 +834,8 @@ def build_patient_snapshot(account: Any, biomarkers: list[Any], documents: list[
         "surgeries": account.surgeries or [],
         "current_medications": account.current_medications or [],
         "family_history": account.family_history or [],
+        # Пустой список аллергий/болезней/лекарств — это «не заполнено», если пациент не ответил «нет»
+        "profile_answers": answer_statuses(account),
         "abnormal_biomarker_trends": abnormal_trends,
         "all_latest_biomarkers": latest_biomarkers,
         "recent_clinical_notes": recent_docs_notes,

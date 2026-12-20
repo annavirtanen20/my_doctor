@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Callable
 
 BLOOD_TYPES: tuple[str, ...] = (
     "O(I) Rh+",
@@ -66,3 +67,54 @@ def normalize_blood_type(value: str | None) -> str | None:
 def normalize_sex(value: str | None) -> str | None:
     """Пол: только female/male. Устаревшее «other» и всё прочее считаем «не указан»."""
     return value if value in ("female", "male") else None
+
+
+# Поля анкеты, у которых пустой список нужно отличать от ответа «нет».
+# Ключ — имя списка в Account, значение — имя колонки со статусом.
+ANSWER_STATUS_FIELDS: dict[str, str] = {
+    "allergies": "allergies_status",
+    "chronic_conditions": "chronic_status",
+    "current_medications": "medications_status",
+}
+_STORED_STATUSES = ("none", "dont_know")
+
+
+def effective_answer_status(items: list | None, stored: str | None) -> str:
+    """unknown | none | listed | dont_know. Непустой список всегда «listed»."""
+    if items:
+        return "listed"
+    return stored if stored in _STORED_STATUSES else "unknown"
+
+
+def resolve_answer_status(items: list | None, requested: str | None, stored: str | None, raw_items: list | None = None) -> str | None:
+    """Что сохранить в колонку статуса после правки анкеты.
+
+    requested — статус из запроса (None, если клиент его не прислал);
+    raw_items — то, что пациент ввёл до отсева заглушек: одиночное «нет» в поле считаем ответом «нет».
+    """
+    if items:
+        return None  # статус выводится из списка
+    if requested in _STORED_STATUSES:
+        return requested
+    if requested is not None:
+        return None  # явно «не заполнено»
+    raw = [str(x).strip().lower().strip(".! ") for x in (raw_items or []) if str(x).strip()]
+    if raw:
+        if all(x == "не знаю" for x in raw):
+            return "dont_know"
+        return "none"
+    return stored if stored in _STORED_STATUSES else None
+
+
+def answer_statuses(account: object, clean: Callable[[list | None], list] | None = None) -> dict[str, str]:
+    """{"allergies_status": ..., "chronic_status": ..., "medications_status": ...} для ответа API и листа врача.
+
+    clean — отсев заглушек вроде «нет» в старых записях, чтобы список из одних заглушек не считался «указано».
+    """
+    out: dict[str, str] = {}
+    for list_field, status_field in ANSWER_STATUS_FIELDS.items():
+        items = getattr(account, list_field, None) or []
+        if clean is not None and list_field != "current_medications":
+            items = clean(items)
+        out[status_field] = effective_answer_status(items, getattr(account, status_field, None))
+    return out

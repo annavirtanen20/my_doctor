@@ -10,6 +10,8 @@ import {
   MedicalDoc,
   MedicationItem,
   ProfileData,
+  AnswerStatus,
+  AnswerStatusInput,
   TrendSeries,
 } from "@/lib/api";
 import { BiomarkerCard } from "@/components/BiomarkerCard";
@@ -23,6 +25,7 @@ import {
   useFilePicker,
 } from "@/components/AttachmentPicker";
 import { AccountCard } from "@/components/AccountCard";
+import AnswerStatusToggle from "@/components/AnswerStatusToggle";
 import { DoctorTab } from "@/components/DoctorTab";
 import { SHEET_NAME_KEY } from "@/components/DoctorSheet";
 import { Me, authPost, clearSession, ensureSession } from "@/lib/auth";
@@ -41,6 +44,10 @@ import {
 } from "@/components/Icons";
 
 type TabKey = "help" | "records" | "doctor" | "profile";
+
+function toInputStatus(s: AnswerStatus | undefined): AnswerStatusInput {
+  return s === "none" || s === "dont_know" ? s : "unknown";
+}
 
 function ingestResultText(doc: MedicalDoc): string {
   const hidden = `Личные данные удалены (${doc.pii_redacted_count})`;
@@ -83,6 +90,10 @@ export default function HomePage() {
   const [newAllergy, setNewAllergy] = useState("");
   const [medications, setMedications] = useState<MedicationItem[]>([{ name: "", dosage: "", schedule: "" }]);
   const [profile, setProfile] = useState<ProfileData | null>(null);
+  // «Нет» / «Не знаю» для пустых полей: без ответа поле считается «не заполнено»
+  const [allergyStatus, setAllergyStatus] = useState<AnswerStatusInput>("unknown");
+  const [chronicStatus, setChronicStatus] = useState<AnswerStatusInput>("unknown");
+  const [medsStatus, setMedsStatus] = useState<AnswerStatusInput>("unknown");
 
   // Documents & Trends state
   const [documents, setDocuments] = useState<MedicalDoc[]>([]);
@@ -109,6 +120,9 @@ export default function HomePage() {
     setChronicList([]);
     setAllergyList([]);
     setMedications([{ name: "", dosage: "", schedule: "" }]);
+    setAllergyStatus("unknown");
+    setChronicStatus("unknown");
+    setMedsStatus("unknown");
   }
 
   async function applySession(next: Me) {
@@ -220,6 +234,9 @@ export default function HomePage() {
         if (prof.current_medications?.length) {
           setMedications(prof.current_medications);
         }
+        setAllergyStatus(toInputStatus(prof.allergies_status));
+        setChronicStatus(toInputStatus(prof.chronic_status));
+        setMedsStatus(toInputStatus(prof.medications_status));
       } catch {
         // Profile will be created on first save/upload
       }
@@ -346,6 +363,10 @@ export default function HomePage() {
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
     setToast(null);
+    // Введённое, но не добавленное кнопкой «+ Добавить» тоже сохраняем, а не теряем
+    const chronicToSave = newChronic.trim() ? [...chronicList, newChronic.trim()] : chronicList;
+    const allergiesToSave = newAllergy.trim() ? [...allergyList, newAllergy.trim()] : allergyList;
+    const medsToSave = medications.filter((m) => m.name.trim());
     try {
       const saved = await apiFetch<ProfileData>("/profile", {
         method: "POST",
@@ -356,14 +377,24 @@ export default function HomePage() {
           blood_type: bloodType || null,
           height_cm: heightCm ? Number(heightCm) : null,
           weight_kg: weightKg ? Number(weightKg) : null,
-          chronic_conditions: chronicList,
-          allergies: allergyList,
+          chronic_conditions: chronicToSave,
+          allergies: allergiesToSave,
           surgeries: [],
-          current_medications: medications.filter((m) => m.name.trim()),
+          current_medications: medsToSave,
           family_history: [],
+          chronic_status: chronicToSave.length ? "unknown" : chronicStatus,
+          allergies_status: allergiesToSave.length ? "unknown" : allergyStatus,
+          medications_status: medsToSave.length ? "unknown" : medsStatus,
         }),
       });
       setProfile(saved);
+      setChronicList(saved.chronic_conditions || []);
+      setAllergyList(saved.allergies || []);
+      setNewChronic("");
+      setNewAllergy("");
+      setAllergyStatus(toInputStatus(saved.allergies_status));
+      setChronicStatus(toInputStatus(saved.chronic_status));
+      setMedsStatus(toInputStatus(saved.medications_status));
       showToast("ok", "Профиль сохранён.");
     } catch (err: any) {
       showToast("err", "Не получилось сохранить профиль. Попробуйте ещё раз.");
@@ -908,6 +939,7 @@ export default function HomePage() {
                     if (newChronic.trim()) {
                       setChronicList((prev) => [...prev, newChronic.trim()]);
                       setNewChronic("");
+                      setChronicStatus("unknown");
                     }
                   }}
                   className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold"
@@ -915,6 +947,9 @@ export default function HomePage() {
                   + Добавить
                 </button>
               </div>
+              {chronicList.length === 0 && !newChronic.trim() && (
+                <AnswerStatusToggle value={chronicStatus} onChange={setChronicStatus} noneLabel="Нет хронических" />
+              )}
             </div>
 
             {/* Allergies Tags */}
@@ -955,6 +990,7 @@ export default function HomePage() {
                     if (newAllergy.trim()) {
                       setAllergyList((prev) => [...prev, newAllergy.trim()]);
                       setNewAllergy("");
+                      setAllergyStatus("unknown");
                     }
                   }}
                   className="px-4 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-900 border border-rose-200 text-xs font-semibold"
@@ -962,6 +998,9 @@ export default function HomePage() {
                   + Добавить
                 </button>
               </div>
+              {allergyList.length === 0 && !newAllergy.trim() && (
+                <AnswerStatusToggle value={allergyStatus} onChange={setAllergyStatus} noneLabel="Аллергий нет" />
+              )}
             </div>
 
             {/* Structured Medications Builder */}
@@ -1041,6 +1080,9 @@ export default function HomePage() {
                   </div>
                 ))}
               </div>
+              {!medications.some((m) => m.name.trim()) && (
+                <AnswerStatusToggle value={medsStatus} onChange={setMedsStatus} noneLabel="Ничего не принимаю" />
+              )}
             </div>
 
             <button

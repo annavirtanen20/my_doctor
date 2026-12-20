@@ -40,6 +40,11 @@ class Account(Base):
     surgeries: Mapped[list[str]] = mapped_column(JSON, default=list)
     current_medications: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     family_history: Mapped[list[str]] = mapped_column(JSON, default=list)
+    # Ответ пациента по трём полям: пустой список сам по себе не значит «нет».
+    # unknown — не заполнено, none — «нет», dont_know — «не знаю». «listed» вычисляется по списку.
+    allergies_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    chronic_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    medications_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     emergency_contact_note: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     # Сжатый клинический срез пациента (Patient State Snapshot) для экономии токенов консилиума

@@ -10,6 +10,10 @@ export interface MedicationItem {
   schedule: string;
 }
 
+/** Ответ пациента по полю анкеты. unknown — не заполнено (пустой список ещё не значит «нет»). */
+export type AnswerStatus = "unknown" | "none" | "listed" | "dont_know";
+export type AnswerStatusInput = Exclude<AnswerStatus, "listed">;
+
 export interface ProfileData {
   account_id: string;
   birth_year: number | null;
@@ -25,6 +29,9 @@ export interface ProfileData {
   current_medications: MedicationItem[];
   family_history: string[];
   emergency_contact_note: string | null;
+  allergies_status?: AnswerStatus;
+  chronic_status?: AnswerStatus;
+  medications_status?: AnswerStatus;
 }
 
 export interface BiomarkerItem {

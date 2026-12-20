@@ -41,6 +41,13 @@ def init_db() -> None:
         if name not in session_cols:
             with engine.begin() as conn:
                 conn.execute(text(f"ALTER TABLE consilium_sessions ADD COLUMN {name} {col_type}"))
+    # Статус ответа «нет / не знаю» для аллергий, хронических болезней и лекарств.
+    # Старым аккаунтам с пустым списком остаётся NULL = «не заполнено», не «нет».
+    account_cols = {c["name"] for c in inspect(engine).get_columns("accounts")}
+    for name in ("allergies_status", "chronic_status", "medications_status"):
+        if name not in account_cols:
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE accounts ADD COLUMN {name} VARCHAR(16)"))
     # Вариант пола «Другой» убран из анкеты: старые записи переводим в «не указан».
     with engine.begin() as conn:
         conn.execute(text("UPDATE accounts SET sex = NULL WHERE sex = 'other'"))

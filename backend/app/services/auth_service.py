@@ -197,6 +197,9 @@ def merge_accounts(db: Session, source: Account, target: Account) -> None:
             setattr(target, field, getattr(source, field))
     for field in ("chronic_conditions", "allergies", "surgeries", "current_medications", "family_history"):
         setattr(target, field, _merge_list(getattr(target, field), getattr(source, field)))
+    for field in ("allergies_status", "chronic_status", "medications_status"):
+        if getattr(target, field) is None and getattr(source, field) is not None:
+            setattr(target, field, getattr(source, field))
     db.flush()
     db.expire(source)
     db.delete(source)

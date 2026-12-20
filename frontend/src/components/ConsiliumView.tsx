@@ -84,12 +84,31 @@ const URGENCY_META: Record<
   },
 };
 
-const LOADING_STEPS = [
-  "Проверяем опасные признаки",
-  "Учитываем вашу медкарту и анализы",
-  "Три независимых ИИ-эксперта разбирают случай",
-  "Сводим мнения в один понятный ответ",
-];
+// Этапы ожидания зависят от того, для кого разбор: для другого медкарта владельца не используется.
+const LOADING_STEPS: Record<Subject, string[]> = {
+  self: [
+    "Проверяем опасные признаки",
+    "Учитываем вашу медкарту и анализы",
+    "Три независимых ИИ-эксперта разбирают случай",
+    "Сводим мнения в один понятный ответ",
+  ],
+  other: [
+    "Проверяем опасные признаки",
+    "Изучаем указанные симптомы",
+    "Три независимых ИИ-эксперта разбирают случай",
+    "Готовим ответ",
+  ],
+};
+
+/** Одна и та же пометка в опросе, ожидании и результате разбора для другого человека. */
+function OtherPersonBadge() {
+  return (
+    <div className="self-start inline-flex items-center gap-2 rounded-full bg-amber-50 border border-amber-300 px-3.5 py-1.5 text-sm font-semibold text-amber-900">
+      <span aria-hidden="true" className="w-2 h-2 shrink-0 rounded-full bg-amber-500" />
+      Разбор для другого человека · ваша медкарта не используется
+    </div>
+  );
+}
 
 export function ConsiliumView({
   accountId,
@@ -110,6 +129,7 @@ export function ConsiliumView({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [checkedQuestions, setCheckedQuestions] = useState<Record<number, boolean>>({});
   const [copiedQuestions, setCopiedQuestions] = useState(false);
+  const [copiedResult, setCopiedResult] = useState(false);
   const [rating, setRating] = useState(0);
   const [feedbackNote, setFeedbackNote] = useState("");
   const [feedbackSaved, setFeedbackSaved] = useState(false);
@@ -326,6 +346,34 @@ export function ConsiliumView({
     }
   }
 
+  /** Текст разбора для передачи (режим «для другого»: лист владельца сюда не подходит). */
+  async function handleCopyResult() {
+    const sy = result?.synthesis || {};
+    const meta = URGENCY_META[sy.urgency_level] || URGENCY_META.soon_days;
+    const top = (sy.differential_hypotheses || [])[0];
+    const lines: string[] = [];
+    if (result?.complaints || complaints) lines.push(`Жалобы: ${result?.complaints || complaints}`);
+    lines.push(`Срочность: ${meta.title}`);
+    if (sy.urgency_explanation) lines.push(sy.urgency_explanation);
+    if (sy.recommended_specialist) lines.push(`К кому идти: ${sy.recommended_specialist}`);
+    if (top) lines.push(`Вероятный диагноз: ${top.condition}${top.probability_percent != null ? ` (${top.probability_percent}%)` : ""}`);
+    const list = (title: string, items: string[] | undefined) => {
+      if (items?.length) lines.push("", title, ...items.map((x) => `• ${x}`));
+    };
+    list("Звоните 103, если:", sy.call_emergency_if);
+    list("Чем помочь себе сейчас:", sy.self_care_now);
+    list("Чего не делать:", sy.do_not_do);
+    list("Вопросы врачу:", sy.questions_for_doctor);
+    lines.push("", "Разбор ИИ, не диагноз и не назначение лечения. Решение принимает врач.");
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      setCopiedResult(true);
+      setTimeout(() => setCopiedResult(false), 2200);
+    } catch {
+      // буфер обмена может быть недоступен
+    }
+  }
+
   async function handleSubmitFeedback() {
     if (!result?.session_id || rating === 0) return;
     try {
@@ -452,8 +500,8 @@ export function ConsiliumView({
             </div>
             <p className="text-sm text-slate-600">
               {subject === "self"
-                ? "Учтём ваши анализы и профиль, разбор сохранится в вашей истории."
-                : "Ваши анализы и профиль не учитываем, в вашу историю разбор не попадёт."}
+                ? "Учтём ваши анализы и профиль. Разбор сохранится в «Мои разборы»."
+                : "Ваши анализы и профиль не учитываем. Разбор будет в «Мои разборы» с пометкой «для другого», в вашу медкарту он не попадёт."}
             </p>
           </fieldset>
           {errorBox}
@@ -486,7 +534,7 @@ export function ConsiliumView({
               <b>3.</b> Покажите врачу готовый лист: жалобы, лекарства, анализы.
             </p>
           </div>
-          {!hasDocuments && (
+          {!hasDocuments && subject === "self" && (
             <button
               type="button"
               onClick={onGoToRecords}
@@ -541,6 +589,7 @@ export function ConsiliumView({
               Вопрос {qIndex + 1} из {questions.length}
             </span>
           </div>
+          {subject === "other" && <OtherPersonBadge />}
           <div
             className="h-2 rounded-full bg-slate-200 overflow-hidden"
             role="progressbar"
@@ -621,7 +670,8 @@ export function ConsiliumView({
 
   // ---------- Ожидание разбора ----------
   if (stage === "loading") {
-    const activeStep = Math.min(LOADING_STEPS.length - 1, Math.floor(elapsedSec / 6));
+    const steps = LOADING_STEPS[subject];
+    const activeStep = Math.min(steps.length - 1, Math.floor(elapsedSec / 6));
     return (
       <div ref={topRef} className="max-w-2xl mx-auto scroll-mt-24">
         <section
@@ -630,11 +680,12 @@ export function ConsiliumView({
           aria-busy="true"
         >
           <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-bold text-slate-900 focus:outline-none">
-            Разбираем вашу ситуацию
+            {subject === "other" ? "Разбираем ситуацию" : "Разбираем вашу ситуацию"}
           </h1>
+          {subject === "other" && <OtherPersonBadge />}
           <p className="text-base text-slate-600">Обычно это занимает 20–40 секунд. Прошло {elapsedSec} сек.</p>
           <ol className="space-y-3">
-            {LOADING_STEPS.map((step, i) => (
+            {steps.map((step, i) => (
               <li key={step} className="flex items-center gap-3 text-base">
                 {i < activeStep ? (
                   <span className="w-6 h-6 shrink-0 rounded-full bg-teal-700 text-white text-sm flex items-center justify-center" aria-hidden="true">
@@ -672,6 +723,8 @@ export function ConsiliumView({
   const doNot: string[] = synth.do_not_do || [];
   const callIf: string[] = synth.call_emergency_if || [];
   const doctorQuestions: string[] = synth.questions_for_doctor || [];
+  // Старые разборы без пометки считаем разборами «для себя»
+  const resultForOther = (result?.subject ?? (viewingPast ? null : subject)) === "other";
 
   return (
     <div ref={topRef} className="flex flex-col gap-5 scroll-mt-24">
@@ -680,7 +733,6 @@ export function ConsiliumView({
           <div className="min-w-0">
             <p className="text-sm font-semibold text-slate-700">
               Разбор от {formatHistoryDate(result?.created_at)}
-              {result?.subject === "other" ? " · для другого человека" : ""}
             </p>
             {result?.complaints && <p className="text-base text-slate-900 break-words line-clamp-2">{result.complaints}</p>}
           </div>
@@ -694,6 +746,7 @@ export function ConsiliumView({
           </button>
         </div>
       )}
+      {resultForOther && <OtherPersonBadge />}
       <section className={`rounded-3xl border-2 p-5 sm:p-7 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 ${urgency.box}`}>
         <div className="flex flex-col gap-2">
           <span className={`inline-flex items-center gap-2 text-sm font-bold uppercase tracking-wide ${urgency.textColor}`}>
@@ -722,6 +775,15 @@ export function ConsiliumView({
             <PhoneIcon className="w-6 h-6" />
             Позвонить 103
           </a>
+        ) : resultForOther ? (
+          <button
+            type="button"
+            onClick={handleCopyResult}
+            className="shrink-0 min-h-[56px] px-7 rounded-2xl bg-teal-700 text-white text-lg font-bold hover:bg-teal-800 inline-flex items-center justify-center gap-2"
+          >
+            <CopyIcon className="w-5 h-5" />
+            {copiedResult ? "Скопировано" : "Скопировать разбор"}
+          </button>
         ) : (
           <button
             type="button"
@@ -877,16 +939,33 @@ export function ConsiliumView({
                 </button>
               </>
             )}
-            <button
-              type="button"
-              onClick={onGoToDoctorView}
-              className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-2xl bg-teal-700 text-white text-base font-bold hover:bg-teal-800"
-            >
-              <FileMedicalIcon className="w-5 h-5" />
-              Собрать лист для врача
-            </button>
+            {resultForOther ? (
+              <button
+                type="button"
+                onClick={handleCopyResult}
+                className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-2xl bg-teal-700 text-white text-base font-bold hover:bg-teal-800"
+              >
+                <CopyIcon className="w-5 h-5" />
+                {copiedResult ? "Скопировано" : "Скопировать разбор"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onGoToDoctorView}
+                className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-2xl bg-teal-700 text-white text-base font-bold hover:bg-teal-800"
+              >
+                <FileMedicalIcon className="w-5 h-5" />
+                Собрать лист для врача
+              </button>
+            )}
           </section>
 
+          {resultForOther ? (
+            <p className="rounded-2xl bg-slate-100 px-4 py-3 text-sm text-slate-700">
+              Этот разбор не попадёт в вашу медкарту, а лист для врача собирается из вашего профиля и ваших
+              анализов, поэтому для другого человека он не подходит. Чтобы передать результат, скопируйте разбор.
+            </p>
+          ) : (
           <section
             aria-labelledby="outcome-heading"
             className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 flex flex-col gap-3"
@@ -922,7 +1001,7 @@ export function ConsiliumView({
             ) : (
               <>
                 <p className="text-sm text-slate-600">
-                  Когда сходите к врачу или станет лучше, запишите, что сказали. Это сохранится в истории и поможет
+                  Когда сходите к врачу или станет лучше, запишите, что сказали. Это сохранится в «Мои разборы» и поможет
                   в следующий раз. Имена врачей, телефоны и адреса мы скроем.
                 </p>
                 <label htmlFor="outcome-note" className="sr-only">
@@ -967,6 +1046,7 @@ export function ConsiliumView({
               </p>
             )}
           </section>
+          )}
 
           <section className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 flex flex-col gap-3">
             {feedbackSaved ? (

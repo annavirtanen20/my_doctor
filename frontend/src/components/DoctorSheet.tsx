@@ -37,6 +37,33 @@ function trendText(trend: string | undefined): string {
     .join(" → ");
 }
 
+/**
+ * Пустое поле на листе: врач не должен прочитать «не заполнено» как «нет».
+ * Статус приходит с сервера: unknown | none | dont_know (listed — когда есть список).
+ */
+export const EMPTY_FIELD_TEXT: Record<"allergies" | "chronic" | "medications", Record<string, string>> = {
+  allergies: {
+    none: "Со слов пациента, известных аллергий нет",
+    dont_know: "Пациент не знает",
+    unknown: "Нет данных",
+  },
+  chronic: {
+    none: "Со слов пациента, хронических заболеваний нет",
+    dont_know: "Пациент не знает",
+    unknown: "Нет данных",
+  },
+  medications: {
+    none: "Со слов пациента, постоянно ничего не принимает",
+    dont_know: "Пациент не знает",
+    unknown: "Нет данных",
+  },
+};
+
+export function emptyFieldText(kind: keyof typeof EMPTY_FIELD_TEXT, status: string | undefined): string {
+  const texts = EMPTY_FIELD_TEXT[kind];
+  return texts[status || "unknown"] || texts.unknown;
+}
+
 export function countAbnormal(data: any): { total: number; abnormal: number } {
   const list: any[] = data?.all_latest_biomarkers || [];
   return { total: list.length, abnormal: list.filter((b) => DEVIATION[b.status]).length };
@@ -110,7 +137,9 @@ export function DoctorSheet({
               ))}
             </ul>
           ) : (
-            <div className="text-slate-600">Со слов пациента не отмечены</div>
+            <div className={pf.allergies_status === "none" ? "text-slate-700" : "text-slate-600 italic"}>
+              {emptyFieldText("allergies", pf.allergies_status)}
+            </div>
           )}
         </div>
 
@@ -125,7 +154,9 @@ export function DoctorSheet({
               ))}
             </ul>
           ) : (
-            <div className="text-slate-500">Не указаны</div>
+            <div className={pf.chronic_status === "none" ? "text-slate-700" : "text-slate-500 italic"}>
+              {emptyFieldText("chronic", pf.chronic_status)}
+            </div>
           )}
         </div>
       </div>
@@ -167,7 +198,9 @@ export function DoctorSheet({
           </table>
           </>
         ) : (
-          <p className="text-xs text-slate-500">Постоянная терапия не указана.</p>
+          <p className={`text-xs ${pf.medications_status === "none" ? "text-slate-700" : "text-slate-500 italic"}`}>
+            {emptyFieldText("medications", pf.medications_status)}
+          </p>
         )}
       </div>
 
