@@ -27,6 +27,17 @@ URGENCY_RANK = {
     "urgent_24h": 3,
     "emergency_103": 4,
 }
+# Ни одна модель не дала допустимой срочности. Честно показываем «не удалось определить»,
+# а не плановый уровень: неизвестное не должно выглядеть как «можно не спешить».
+URGENCY_UNDETERMINED = "undetermined"
+
+
+def normalize_urgency(value: Any) -> str | None:
+    """Допустимый уровень срочности или None (опечатка, пусто, чужое значение)."""
+    if not isinstance(value, str):
+        return None
+    lvl = value.strip().lower()
+    return lvl if lvl in URGENCY_RANK else None
 
 
 # Регуляторный пост-фильтр (Письмо Росздравнадзора № 02И-297/20):
@@ -652,16 +663,15 @@ def enforce_max_urgency_rule(experts: list[dict[str, Any]], synthesis: dict[str,
     """
     Правило клинической безопасности: Председатель консилиума НЕ ИМЕЕТ ПРАВА понизить срочность,
     если хотя бы 1 независимая модель аргументированно указала на более высокую срочность.
+    Недопустимые значения не считаются ни плановыми, ни какими-либо ещё: они просто не участвуют.
+    Если допустимой срочности нет ни у кого, уровень — «undetermined».
     """
-    max_level = synthesis.get("urgency_level", "routine_planned")
-    max_rank = URGENCY_RANK.get(max_level, 1)
-    for exp in experts:
-        lvl = exp.get("urgency_level", "routine_planned")
-        r = URGENCY_RANK.get(lvl, 1)
-        if r > max_rank:
-            max_rank = r
-            max_level = lvl
-    synthesis["urgency_level"] = max_level
+    levels = [normalize_urgency(synthesis.get("urgency_level"))]
+    levels += [normalize_urgency(exp.get("urgency_level")) for exp in experts]
+    valid = [lvl for lvl in levels if lvl]
+    synthesis["urgency_level"] = (
+        max(valid, key=lambda lvl: URGENCY_RANK[lvl]) if valid else URGENCY_UNDETERMINED
+    )
     return synthesis
 
 
@@ -845,6 +855,16 @@ async def run_blind_consilium(
                             f"[consilium] RETRY {model_id}: invalid JSON ({exc.msg}), asking once more",
                             flush=True,
                         )
+                # Ответ без допустимой срочности в кворум не идёт: иначе он тянул бы итог к «плановой»
+                lvl = normalize_urgency(res.get("urgency_level"))
+                if lvl is None:
+                    print(
+                        f"[consilium] FAIL {model_id}: invalid urgency_level {str(res.get('urgency_level'))[:40]!r}",
+                        flush=True,
+                    )
+                    errors_collected.append(f"{model_id}: некорректная срочность")
+                    return None
+                res["urgency_level"] = lvl
                 res["expert_slot"] = slot_label
                 res["model"] = model_id
                 res["differential_hypotheses"] = normalize_and_sort_hypotheses(

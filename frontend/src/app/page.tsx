@@ -96,6 +96,8 @@ export default function HomePage() {
   const [allergyStatus, setAllergyStatus] = useState<AnswerStatusInput>("unknown");
   const [chronicStatus, setChronicStatus] = useState<AnswerStatusInput>("unknown");
   const [medsStatus, setMedsStatus] = useState<AnswerStatusInput>("unknown");
+  // Пока анкета не загружена с сервера, сохранять нельзя: пустая форма затёрла бы данные
+  const [profileState, setProfileState] = useState<"loading" | "ready" | "error">("loading");
 
   // Documents & Trends state
   const [documents, setDocuments] = useState<MedicalDoc[]>([]);
@@ -125,6 +127,7 @@ export default function HomePage() {
     setAllergyStatus("unknown");
     setChronicStatus("unknown");
     setMedsStatus("unknown");
+    setProfileState("loading");
   }
 
   async function applySession(next: Me) {
@@ -214,7 +217,34 @@ export default function HomePage() {
     }
   }
 
+  async function loadProfile(accId: string) {
+    setProfileState("loading");
+    try {
+      const prof = await apiFetch<ProfileData>(`/profile/${accId}`);
+      setProfile(prof);
+      setBirthYear(prof.birth_year ? String(prof.birth_year) : "");
+      // Вариант «Другой» убран: старое значение показываем как «Не указан».
+      setSex(prof.sex === "female" || prof.sex === "male" ? prof.sex : "");
+      setBloodType(prof.blood_type || "");
+      setHeightCm(prof.height_cm ? String(prof.height_cm) : "");
+      setWeightKg(prof.weight_kg ? String(prof.weight_kg) : "");
+      setChronicList(prof.chronic_conditions || []);
+      setAllergyList(prof.allergies || []);
+      setMedications(
+        prof.current_medications?.length ? prof.current_medications : [{ name: "", dosage: "", schedule: "" }]
+      );
+      setAllergyStatus(toInputStatus(prof.allergies_status));
+      setChronicStatus(toInputStatus(prof.chronic_status));
+      setMedsStatus(toInputStatus(prof.medications_status));
+      setProfileState("ready");
+    } catch {
+      setProfileState("error");
+    }
+  }
+
   async function refreshAll(accId: string) {
+    // Анкета грузится отдельно: сбой анализов не должен оставлять форму пустой и доступной для сохранения
+    void loadProfile(accId);
     try {
       const docs = await apiFetch<MedicalDoc[]>(`/documents/${accId}`);
       setDocuments(docs);
@@ -222,26 +252,6 @@ export default function HomePage() {
         `/biomarkers/${accId}/trends`
       );
       setTrends(tr.series);
-      try {
-        const prof = await apiFetch<ProfileData>(`/profile/${accId}`);
-        setProfile(prof);
-        if (prof.birth_year) setBirthYear(String(prof.birth_year));
-        // Вариант «Другой» убран: старое значение показываем как «Не указан».
-        setSex(prof.sex === "female" || prof.sex === "male" ? prof.sex : "");
-        setBloodType(prof.blood_type || "");
-        if (prof.height_cm) setHeightCm(String(prof.height_cm));
-        if (prof.weight_kg) setWeightKg(String(prof.weight_kg));
-        setChronicList(prof.chronic_conditions || []);
-        setAllergyList(prof.allergies || []);
-        if (prof.current_medications?.length) {
-          setMedications(prof.current_medications);
-        }
-        setAllergyStatus(toInputStatus(prof.allergies_status));
-        setChronicStatus(toInputStatus(prof.chronic_status));
-        setMedsStatus(toInputStatus(prof.medications_status));
-      } catch {
-        // Profile will be created on first save/upload
-      }
     } catch {
       // Backend might be starting up
     }
@@ -365,6 +375,7 @@ export default function HomePage() {
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
     setToast(null);
+    if (profileState !== "ready") return;
     // Введённое, но не добавленное кнопкой «+ Добавить» тоже сохраняем, а не теряем
     const chronicToSave = newChronic.trim() ? [...chronicList, newChronic.trim()] : chronicList;
     const allergiesToSave = newAllergy.trim() ? [...allergyList, newAllergy.trim()] : allergyList;
@@ -381,9 +392,8 @@ export default function HomePage() {
           weight_kg: weightKg ? Number(weightKg) : null,
           chronic_conditions: chronicToSave,
           allergies: allergiesToSave,
-          surgeries: [],
+          // surgeries и family_history форма не редактирует, поэтому не отправляет: сервер их сохранит
           current_medications: medsToSave,
-          family_history: [],
           chronic_status: chronicToSave.length ? "unknown" : chronicStatus,
           allergies_status: allergiesToSave.length ? "unknown" : allergyStatus,
           medications_status: medsToSave.length ? "unknown" : medsStatus,
@@ -830,6 +840,23 @@ export default function HomePage() {
               </p>
             </div>
 
+            {profileState === "loading" && (
+              <p role="status" className="text-sm text-slate-600">Загружаем ваш профиль…</p>
+            )}
+            {profileState === "error" && (
+              <div role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900 flex flex-wrap items-center gap-3">
+                <span>Не получилось загрузить профиль. Чтобы не затереть сохранённые данные, правка пока недоступна.</span>
+                <button
+                  type="button"
+                  onClick={() => accountId && void loadProfile(accountId)}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-rose-300 font-semibold hover:bg-rose-100"
+                >
+                  Повторить
+                </button>
+              </div>
+            )}
+
+            <fieldset disabled={profileState !== "ready"} className="space-y-6 min-w-0 disabled:opacity-60">
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-3.5">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -1093,6 +1120,7 @@ export default function HomePage() {
             >
               Сохранить профиль здоровья
             </button>
+            </fieldset>
           </form>
 
           {/* Privacy Control Card */}

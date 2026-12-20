@@ -20,6 +20,7 @@ const URGENCY_DOT: Record<string, { dot: string; label: string }> = {
   soon_days: { dot: "bg-amber-500", label: "средняя срочность" },
   urgent_24h: { dot: "bg-orange-600", label: "высокая срочность" },
   emergency_103: { dot: "bg-red-600", label: "экстренно" },
+  undetermined: { dot: "bg-slate-400", label: "срочность не определена" },
 };
 
 export function formatHistoryDate(iso: string | null): string {

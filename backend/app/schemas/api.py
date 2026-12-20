@@ -19,17 +19,19 @@ AnswerStatus = Literal["unknown", "none", "listed", "dont_know"]
 
 
 class ProfileUpsertRequest(BaseModel):
+    """Частичное обновление анкеты: не присланное поле не меняется, [] или null очищают его."""
+
     account_id: str | None = None
     birth_year: int | None = Field(default=None, ge=1910, le=2026)
     sex: Literal["female", "male"] | None = None
     blood_type: str | None = Field(default=None, max_length=32)
     height_cm: float | None = Field(default=None, ge=30, le=260)
     weight_kg: float | None = Field(default=None, ge=2, le=400)
-    chronic_conditions: list[str] = Field(default_factory=list)
-    allergies: list[str] = Field(default_factory=list)
-    surgeries: list[str] = Field(default_factory=list)
-    current_medications: list[MedicationItem] = Field(default_factory=list)
-    family_history: list[str] = Field(default_factory=list)
+    chronic_conditions: list[str] | None = None
+    allergies: list[str] | None = None
+    surgeries: list[str] | None = None
+    current_medications: list[MedicationItem] | None = None
+    family_history: list[str] | None = None
     emergency_contact_note: str | None = None
     # «Нет» / «Не знаю» для пустых списков. Не прислано — статус не меняется.
     allergies_status: AnswerStatusIn | None = None

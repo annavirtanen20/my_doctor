@@ -282,33 +282,35 @@ def upsert_profile(
     account: Account = Depends(get_current_account),
 ) -> ProfileResponse:
     ensure_owner(payload.account_id, account)
+    # Частичное обновление: меняем только присланные поля. Иначе форма, которая не знает
+    # про операции или семейный анамнез, молча стирала бы их пустыми списками.
+    sent = payload.model_fields_set
 
-    if payload.birth_year is not None:
-        account.birth_year = payload.birth_year
-    # Пол и группу крови можно сбросить («Не указан» / «Не знаю»), если поле передано явно.
-    if "sex" in payload.model_fields_set:
-        account.sex = payload.sex
-    if "blood_type" in payload.model_fields_set:
-        account.blood_type = payload.blood_type
-    if payload.height_cm is not None:
-        account.height_cm = payload.height_cm
-    if payload.weight_kg is not None:
-        account.weight_kg = payload.weight_kg
+    # Скаляры: присланное значение (в том числе null) записываем, пропущенное не трогаем.
+    for field in ("birth_year", "sex", "blood_type", "height_cm", "weight_kg"):
+        if field in sent:
+            setattr(account, field, getattr(payload, field))
+    if "emergency_contact_note" in sent:
+        note = payload.emergency_contact_note
+        account.emergency_contact_note = note[:255] if note else None
 
-    account.chronic_conditions = filter_meaningful_items(
-        [scrub_text_pii(x).scrubbed_text for x in payload.chronic_conditions if x.strip()]
-    )
-    account.allergies = filter_meaningful_items(
-        [scrub_text_pii(x).scrubbed_text for x in payload.allergies if x.strip()]
-    )
-    account.surgeries = filter_meaningful_items(
-        [scrub_text_pii(x).scrubbed_text for x in payload.surgeries if x.strip()]
-    )
-    account.current_medications = [m.model_dump() for m in payload.current_medications if m.name.strip()]
+    def clean_list(items: list[str] | None) -> list[str]:
+        return filter_meaningful_items([scrub_text_pii(x).scrubbed_text for x in (items or []) if x.strip()])
+
+    for field in ("chronic_conditions", "allergies", "surgeries", "family_history"):
+        if field in sent:
+            setattr(account, field, clean_list(getattr(payload, field)))
+    if "current_medications" in sent:
+        account.current_medications = [
+            m.model_dump() for m in (payload.current_medications or []) if m.name.strip()
+        ]
+    # Сырые строки до отсева заглушек («нет», «не знаю») — только для присланных списков
     raw_by_field = {
-        "allergies": payload.allergies,
-        "chronic_conditions": payload.chronic_conditions,
-        "current_medications": [m.name for m in payload.current_medications],
+        "allergies": payload.allergies if "allergies" in sent else None,
+        "chronic_conditions": payload.chronic_conditions if "chronic_conditions" in sent else None,
+        "current_medications": (
+            [m.name for m in (payload.current_medications or [])] if "current_medications" in sent else None
+        ),
     }
     for list_field, status_field in ANSWER_STATUS_FIELDS.items():
         setattr(
@@ -321,12 +323,6 @@ def upsert_profile(
                 raw_by_field[list_field],
             ),
         )
-    account.family_history = filter_meaningful_items(
-        [scrub_text_pii(x).scrubbed_text for x in payload.family_history if x.strip()]
-    )
-    if payload.emergency_contact_note is not None:
-        account.emergency_contact_note = payload.emergency_contact_note[:255]
-
     db.commit()
     account = _refresh_account_snapshot(db, account)
     return _account_to_profile_response(account)

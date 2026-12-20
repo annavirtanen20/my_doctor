@@ -54,6 +54,38 @@ def init_db() -> None:
         if name not in link_cols:
             with engine.begin() as conn:
                 conn.execute(text(f"ALTER TABLE doctor_share_links ADD COLUMN {name} {col_type}"))
+    _fix_urea_mg_dl()
     # Вариант пола «Другой» убран из анкеты: старые записи переводим в «не указан».
     with engine.begin() as conn:
         conn.execute(text("UPDATE accounts SET sex = NULL WHERE sex = 'other'"))
+
+
+# Старый множитель мочевины мг/дл → ммоль/л был от азота мочевины (0,357) вместо 0,1665.
+_UREA_OLD, _UREA_NEW = 0.357, 0.1665
+
+
+def _fix_urea_mg_dl() -> None:
+    """Пересчитывает уже сохранённую мочевину из мг/дл. Повторный запуск ничего не меняет:
+    правим только строки, где значение всё ещё посчитано старым множителем."""
+    with engine.begin() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT id, raw_value, normalized_value, ref_low, ref_high FROM biomarker_observations "
+                "WHERE canonical_code = 'UREA' AND lower(replace(raw_unit, ' ', '')) IN ('мг/дл', 'mg/dl')"
+            )
+        ).fetchall()
+        ratio = _UREA_NEW / _UREA_OLD
+        for row_id, raw, norm, lo, hi in rows:
+            if raw is None or norm is None or abs(norm - raw * _UREA_OLD) > 0.01:
+                continue
+            conn.execute(
+                text(
+                    "UPDATE biomarker_observations SET normalized_value = :v, ref_low = :lo, ref_high = :hi WHERE id = :id"
+                ),
+                {
+                    "v": round(raw * _UREA_NEW, 3),
+                    "lo": round(lo * ratio, 3) if lo is not None else None,
+                    "hi": round(hi * ratio, 3) if hi is not None else None,
+                    "id": row_id,
+                },
+            )

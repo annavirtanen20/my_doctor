@@ -77,6 +77,15 @@ const URGENCY_META: Record<
     titleColor: "text-amber-950",
     textColor: "text-amber-900",
   },
+  // Модели не дали допустимой срочности: не выдаём это за «плановую»
+  undetermined: {
+    tag: "Срочность не определена",
+    title: "Срочность определить не удалось",
+    box: "bg-slate-50 border-slate-400",
+    dot: "bg-slate-500",
+    titleColor: "text-slate-950",
+    textColor: "text-slate-800",
+  },
   urgent_24h: {
     tag: "Срочность: высокая",
     title: "Нужен осмотр врача в течение 24 часов",
@@ -458,7 +467,7 @@ export function ConsiliumView({
   /** Текст разбора для передачи (режим «для другого»: лист владельца сюда не подходит). */
   async function handleCopyResult() {
     const sy = result?.synthesis || {};
-    const meta = URGENCY_META[sy.urgency_level] || URGENCY_META.soon_days;
+    const meta = URGENCY_META[sy.urgency_level] || URGENCY_META.undetermined;
     const top = (sy.differential_hypotheses || [])[0];
     const lines: string[] = [];
     if (result?.complaints || complaints) lines.push(`Жалобы: ${result?.complaints || complaints}`);
@@ -858,7 +867,7 @@ export function ConsiliumView({
 
   // ---------- ШАГ 3. Результат ----------
   const synth = result?.synthesis || {};
-  const urgency = URGENCY_META[synth.urgency_level] || URGENCY_META.soon_days;
+  const urgency = URGENCY_META[synth.urgency_level] || URGENCY_META.undetermined;
   const isEmergency = synth.urgency_level === "emergency_103";
   const hyps: any[] = synth.differential_hypotheses || [];
   const top = hyps[0];
@@ -904,8 +913,15 @@ export function ConsiliumView({
           >
             {urgency.title}
           </h1>
-          {synth.urgency_explanation && (
-            <p className={`text-base leading-relaxed ${urgency.textColor}`}>{synth.urgency_explanation}</p>
+          {urgency === URGENCY_META.undetermined ? (
+            <p className={`text-base leading-relaxed ${urgency.textColor}`}>
+              Разбор не дал надёжной оценки срочности. Если сомневаетесь, покажитесь врачу в ближайшие дни. Если
+              стало хуже или появились признаки из списка «Сразу звоните 103», не ждите.
+            </p>
+          ) : (
+            synth.urgency_explanation && (
+              <p className={`text-base leading-relaxed ${urgency.textColor}`}>{synth.urgency_explanation}</p>
+            )
           )}
           {synth.recommended_specialist && !isEmergency && (
             <p className={`text-base font-semibold ${urgency.textColor}`}>К кому идти: {synth.recommended_specialist}</p>

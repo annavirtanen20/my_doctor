@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import json
 import re
+from typing import Any
 import pymupdf as fitz
 
 from app.services import pii_ner
@@ -434,8 +436,29 @@ def assert_outbound_payload_has_no_pii(text_payload: str) -> str:
     # В JSON заменяем только куски внутри строк: через кавычку замена не проходит.
     spans = pii_ner.detect(text_payload)
     masked, _fragments, _kinds = pii_ner.mask(text_payload, spans, forbid_chars='"\\')
-    checked = scrub_text_pii(masked)
-    return checked.scrubbed_text
+    # Правила (адрес «до конца строки» и т. п.) применяем к каждой строке JSON отдельно:
+    # на однострочном JSON они съедали кавычки и запятые, и json.loads падал (HTTP 500).
+    try:
+        data = json.loads(masked)
+    except ValueError:
+        data = None
+    if isinstance(data, (dict, list)):
+        return json.dumps(_scrub_json_strings(data), ensure_ascii=False)
+    return scrub_text_pii(masked).scrubbed_text
+
+
+def _scrub_json_strings(value: Any) -> Any:
+    """Рекурсивно чистит строковые значения и ключи, не трогая структуру JSON."""
+    if isinstance(value, str):
+        return scrub_text_pii(value).scrubbed_text
+    if isinstance(value, list):
+        return [_scrub_json_strings(v) for v in value]
+    if isinstance(value, dict):
+        return {
+            (scrub_text_pii(k).scrubbed_text if isinstance(k, str) else k): _scrub_json_strings(v)
+            for k, v in value.items()
+        }
+    return value
 
 
 def scrub_image_document_in_memory(image_bytes: bytes) -> ScrubResult:
