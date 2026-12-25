@@ -1039,7 +1039,7 @@ export default function HomePage() {
                   value={newChronic}
                   onChange={(e) => setNewChronic(e.target.value)}
                   placeholder="Добавить состояние (например: Мигрень, Гипертония)..."
-                  className="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                  className="flex-1 min-w-0 rounded-xl border border-slate-300 px-3 py-2 text-sm"
                 />
                 <button
                   type="button"
@@ -1050,7 +1050,7 @@ export default function HomePage() {
                       setChronicStatus("unknown");
                     }
                   }}
-                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold"
+                  className="shrink-0 whitespace-nowrap px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold"
                 >
                   + Добавить
                 </button>
@@ -1090,7 +1090,7 @@ export default function HomePage() {
                   value={newAllergy}
                   onChange={(e) => setNewAllergy(e.target.value)}
                   placeholder="Добавить аллергию (например: Пенициллин, Лидокаин)..."
-                  className="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                  className="flex-1 min-w-0 rounded-xl border border-slate-300 px-3 py-2 text-sm"
                 />
                 <button
                   type="button"
@@ -1101,7 +1101,7 @@ export default function HomePage() {
                       setAllergyStatus("unknown");
                     }
                   }}
-                  className="px-4 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-900 border border-rose-200 text-xs font-semibold"
+                  className="shrink-0 whitespace-nowrap px-4 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-900 border border-rose-200 text-xs font-semibold"
                 >
                   + Добавить
                 </button>
