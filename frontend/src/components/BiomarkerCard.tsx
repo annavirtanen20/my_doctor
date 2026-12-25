@@ -1,5 +1,5 @@
 import React from "react";
-import { TrendSeries } from "@/lib/api";
+import { formatTime, TIME_UNIT, TrendSeries } from "@/lib/api";
 
 interface Props {
   series: TrendSeries;
@@ -33,12 +33,13 @@ export function BiomarkerCard({ series }: Props) {
   // Норма не распознана ни в одном бланке: не утверждаем «В норме»
   const isUnknown = latest.status === "unknown";
   const converted = !qualitative && unitKey(latest.raw_unit) !== unitKey(series.unit);
+  const num = (n: number) => (series.unit === TIME_UNIT ? formatTime(n) : fmt(n, converted));
   // Норма только с одной стороны: «< 41», «> 30»
   const oneSidedRef =
     series.ref_low === null && series.ref_high !== null
-      ? `Норма < ${fmt(series.ref_high, converted)} ${series.unit}`
+      ? `Норма < ${num(series.ref_high)} ${series.unit}`
       : series.ref_low !== null && series.ref_high === null
-      ? `Норма > ${fmt(series.ref_low, converted)} ${series.unit}`
+      ? `Норма > ${num(series.ref_low)} ${series.unit}`
       : null;
 
   // Calculate visual position of value on a 0..100% range bar where 25%..75% is the reference interval
@@ -100,7 +101,7 @@ export function BiomarkerCard({ series }: Props) {
             ? "Обнаружено"
             : isUnknown
             ? qualitative
-              ? "Сверьте с бланком"
+              ? "Без сравнения"
               : "Норма не указана"
             : "В норме"}
         </span>
@@ -114,7 +115,7 @@ export function BiomarkerCard({ series }: Props) {
           </div>
         ) : (
           <div className="text-2xl font-bold tracking-tight text-slate-900">
-            {fmt(latest.value, converted)}{" "}
+            {num(latest.value)}{" "}
             <span className="text-xs font-medium text-slate-500">{series.unit}</span>
           </div>
         )}
@@ -131,6 +132,12 @@ export function BiomarkerCard({ series }: Props) {
           </svg>
         )}
       </div>
+
+      {qualitative && isUnknown && (
+        <div className="mt-2 text-xs text-slate-600">
+          Программа не смогла сравнить результат с нормой. Посмотрите норму на бланке.
+        </div>
+      )}
 
       {converted && (
         <div className="mt-1 inline-flex items-center text-[11px] font-medium text-teal-800 bg-teal-50 px-2 py-0.5 rounded-md">
@@ -162,8 +169,8 @@ export function BiomarkerCard({ series }: Props) {
             />
           </div>
           <div className="flex items-center justify-between text-[10px] text-slate-400 mt-1.5 px-1">
-            <span>Реф. {fmt(series.ref_low, converted)}</span>
-            <span>{fmt(series.ref_high, converted)} {series.unit}</span>
+            <span>Реф. {num(series.ref_low)}</span>
+            <span>{num(series.ref_high)} {series.unit}</span>
           </div>
         </div>
       )}

@@ -5,6 +5,7 @@ from datetime import date, datetime
 import re
 from typing import Any
 
+from app.services.text_norms import TIME_UNIT, find_sukharev, format_time
 from app.services.profile_fields import answer_statuses, normalize_blood_type, normalize_sex
 
 
@@ -47,6 +48,9 @@ _LEUKO_FORMULA: tuple[tuple[str, str, tuple[str, ...], float], ...] = (
 )
 
 PERCENT_VARIANT: dict[str, str] = {code: f"{code}_PCT" for code, *_ in _LEUKO_FORMULA}
+# Ширину распределения тромбоцитов лаборатории дают либо в фл, либо в %: это разные величины,
+# пересчитать одну в другую нельзя, поэтому у каждой свой код и своя динамика
+PERCENT_VARIANT["PDW"] = "PDW_PCT"
 
 _EXTRA_SPECS: tuple[BiomarkerSpec, ...] = (
     # Общий анализ крови
@@ -62,6 +66,15 @@ _EXTRA_SPECS: tuple[BiomarkerSpec, ...] = (
     _spec("MCHC", "Средняя концентрация гемоглобина в эритроцитах (MCHC)", "г/л", 200.0, 450.0,
           ("средняя концентрация hb в эритроцитах", "средняя концентрация гемоглобина в эритроцитах",
            "средняя концентрация гемоглобина", "mchc", "мснс"), {"г/л": 1.0, "g/l": 1.0, "г/дл": 10.0, "g/dl": 10.0}),
+    # «PCT» без слова «тромбокрит» не ищем: так же сокращают прокальцитонин
+    _spec("PLATELETCRIT", "Тромбокрит (PCT)", "%", 0.01, 2.0, ("тромбокрит",), _PCT),
+    _spec("MPV", "Средний объём тромбоцита (MPV)", "фл", 3.0, 25.0,
+          ("средний объем тромбоцитов", "средний объем тромбоцита", "ср.объем тромбоцита", "ср.объем тромбоцитов",
+           "ср. объем тромбоцитов", "ср. объем тромбоцита", "mpv"), {"фл": 1.0, "fl": 1.0, "мкм^3": 1.0}),
+    _spec("PDW", "Ширина распределения тромбоцитов (PDW)", "фл", 3.0, 40.0,
+          ("ширина распределения тромбоцитов", "распределение тромбоцитов", "распред.тромбоцитов",
+           "распред. тромбоцитов", "pdw"), {"фл": 1.0, "fl": 1.0}),
+    _spec("PDW_PCT", "Ширина распределения тромбоцитов (PDW), %", "%", 3.0, 80.0, (), _PCT),
     _spec("COLOR_INDEX", "Цветовой показатель", "", 0.3, 2.0, ("цветовой показатель",), {"": 1.0}),
     _spec("RDW", "Ширина распределения эритроцитов (RDW)", "%", 5.0, 40.0,
           ("ширина распределения эритроцитов", "rdw", "rdw-cv"), _PCT),
@@ -70,7 +83,12 @@ _EXTRA_SPECS: tuple[BiomarkerSpec, ...] = (
         for code, name, aliases, hi in _LEUKO_FORMULA
     ),
     *(_spec(f"{code}_PCT", f"{name}, %", "%", 0.0, 100.0, (), _PCT) for code, name, *_ in _LEUKO_FORMULA),
+    _spec("ATHEROGENIC_INDEX", "Коэффициент атерогенности", "", 0.1, 20.0,
+          ("коэффициент атерогенности", "коэф. атерогенности", "коэф.атерогенности", "индекс атерогенности"), {"": 1.0}),
     # Коагулограмма
+    # Находит их только find_sukharev и разбор модели: одно название даёт два показателя
+    _spec("CLOT_SUKHAREV_START", "Время свёртывания по Сухареву, начало", TIME_UNIT, 1, 1800, (), {TIME_UNIT: 1.0}),
+    _spec("CLOT_SUKHAREV_END", "Время свёртывания по Сухареву, конец", TIME_UNIT, 1, 3600, (), {TIME_UNIT: 1.0}),
     _spec("INR", "МНО", "", 0.5, 15.0, ("мно", "inr", "международное нормализованное отношение"), {"": 1.0}),
     _spec("PT", "Протромбиновое время", "сек", 5.0, 150.0, ("протромбиновое время", "птв"), _SECONDS),
     _spec("PTI", "Протромбиновый индекс по Квику", "%", 5.0, 200.0,
@@ -365,6 +383,18 @@ def detect_document_date_or_none(text: str) -> str | None:
     )
     if labeled:
         return _iso(*labeled.groups())
+
+    # «Дата: 23.12.26» внизу бланка: год двумя цифрами, на фото точка бывает прочитана как двоеточие
+    for short in re.finditer(
+        r"\bДата\s*[:\-–]?\s*(0?[1-9]|[12]\d|3[01])[.:,/](0[1-9]|1[0-2])[.:,/](\d{2})(?![\d.:,/]*\d)", text
+    ):
+        d, m, y = short.groups()
+        try:
+            found = date(2000 + int(y), int(m), int(d))
+        except ValueError:
+            continue
+        if found <= date.today():
+            return found.isoformat()
 
     for line in text.splitlines():
         if _NOT_STUDY_DATE_LINE.search(line):
@@ -662,7 +692,22 @@ def parse_lab_biomarkers(scrubbed_text: str) -> list[ParsedBiomarker]:
         seen_codes.add(spec.code)
         results.append(result)
 
-    return results
+    return results + sukharev_biomarkers(scrubbed_text)
+
+
+def sukharev_biomarkers(text: str) -> list[ParsedBiomarker]:
+    """«1:10-1:30» с нормой «начало 30 сек-2 мин, конец 3-5 мин» → два показателя со своей нормой."""
+    found = find_sukharev(text)
+    # Без нормы делить незачем: сравнивать не с чем, строка останется как на бланке
+    if found is None or (found.start_ref is None and found.end_ref is None):
+        return []
+    return [
+        build_parsed_biomarker(SPEC_BY_CODE[code], SPEC_BY_CODE[code].display_name, value, TIME_UNIT, *(ref or (None, None)))
+        for code, value, ref in (
+            ("CLOT_SUKHAREV_START", found.start, found.start_ref),
+            ("CLOT_SUKHAREV_END", found.end, found.end_ref),
+        )
+    ]
 
 
 def _qualitative_result(spec: BiomarkerSpec, raw_name: str, value_text: str) -> ParsedBiomarker:
@@ -739,7 +784,9 @@ def _display_num(val: float | None) -> float | None:
     return round(val, 1) if abs(val) >= 10 else round(val, 2)
 
 
-def _num_str(val: float | None) -> str:
+def _num_str(val: float | None, unit: str = "") -> str:
+    if val is not None and unit == TIME_UNIT:
+        return format_time(val)
     shown = _display_num(val)
     return f"{shown:g}" if shown is not None else ""
 
@@ -779,7 +826,8 @@ def build_patient_snapshot(account: Any, biomarkers: list[Any], documents: list[
             if latest.status_flag in ABNORMAL_STATUSES:
                 abnormal_trends.append(entry)
             continue
-        history_str = " -> ".join(f"{_num_str(item.normalized_value)} ({item.observed_date})" for item in series[-4:])
+        unit = latest.normalized_unit
+        history_str = " -> ".join(f"{_num_str(item.normalized_value, unit)} ({item.observed_date})" for item in series[-4:])
         # Норма: из самого бланка, иначе из последнего бланка того же показателя, где она есть
         with_ref = [x for x in series if x.ref_low is not None or x.ref_high is not None]
         ref_src = latest if (latest.ref_low is not None or latest.ref_high is not None) else (
@@ -791,15 +839,17 @@ def build_patient_snapshot(account: Any, biomarkers: list[Any], documents: list[
         entry = {
             "code": code,
             "name": latest.display_name,
-            "latest_value": _display_num(latest.normalized_value),
+            "latest_value": (
+                format_time(latest.normalized_value) if unit == TIME_UNIT else _display_num(latest.normalized_value)
+            ),
             "unit": latest.normalized_unit,
             "status": status,
             "ref_range": (
-                f"{_num_str(ref_low)}-{_num_str(ref_high)}"
+                f"{_num_str(ref_low, unit)}-{_num_str(ref_high, unit)}"
                 if ref_low is not None and ref_high is not None
-                else f"< {_num_str(ref_high)}"
+                else f"< {_num_str(ref_high, unit)}"
                 if ref_high is not None
-                else f"> {_num_str(ref_low)}"
+                else f"> {_num_str(ref_low, unit)}"
                 if ref_low is not None
                 else None
             ),

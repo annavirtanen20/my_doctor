@@ -23,6 +23,7 @@ import httpx
 
 from app.core.config import settings
 from app.services.lab_parser import (
+    SPEC_BY_CODE,
     BiomarkerSpec,
     ParsedBiomarker,
     _qualitative_result,
@@ -33,6 +34,8 @@ from app.services.lab_parser import (
     resolve_percent_variant,
     status_for_value,
 )
+
+from app.services.text_norms import TIME_UNIT, is_sukharev, parse_duration, parse_duration_range, parse_number_range
 
 logger = logging.getLogger(__name__)
 
@@ -49,11 +52,12 @@ SYSTEM_PROMPT = """Ты извлекаешь результаты лаборат
     {
       "name": "название показателя как в бланке, без кодов и «Приказ МЗ»",
       "value": число или null,
-      "value_text": "текст результата для качественных тестов («отрицательный») или когда значение не число («1:15-1:40»), иначе null",
+      "value_text": "текст результата для качественных тестов («отрицательный») или когда значение не число («1:10-1:30»), иначе null",
       "unit": "единица как в бланке («x10*9/л», «г/л», «%») или \"\"",
       "ref_low": число или null,
       "ref_high": число или null,
       "ref_text": "норма как в бланке («132 - 172», «< 41», «отрицательный»)",
+      "parts": null или [{"label": "начало", "value": "1:10", "ref_text": "30 сек-2 мин"}, ...] — см. правило про составные результаты,
       "flag": "high | low | abnormal | null — только если бланк сам отметил отклонение (+, ↑, *, H, L)"
     }
   ]
@@ -64,6 +68,8 @@ SYSTEM_PROMPT = """Ты извлекаешь результаты лаборат
 - Норма «< 41», «до 41», «менее 41» → ref_low null, ref_high 41. Норма «> 30» → ref_low 30, ref_high null.
 - Отметка у значения («6.58+», «6.58↑») — это флаг, а не часть числа: value 6.58.
 - Абсолютное число и процент одной клетки («Эозинофилы» и «Эозинофилы %») — два разных показателя; у процента unit «%».
+- В графе нормы бывает «Смотри текст», а сама норма написана текстом под строкой. Найди её там.
+- Составной результат, у частей которого своя норма (время свёртывания «1:10-1:30», ниже «начало 30 сек-2 мин», «конец 3-5 мин»): value null, value_text — результат целиком, parts — по одной записи на часть. value и ref_text в parts переписывай дословно из бланка, ничего не пересчитывай и не сравнивай с нормой. Во всех остальных случаях parts null.
 - Качественные тесты (ВИЧ, гепатиты, сифилис и т.п.): value null, value_text — результат.
 - Заголовки разделов, названия панелей («ОАК + МНО»), подписи, лицензии, комментарии лаборатории — не показатели.
 """
@@ -151,7 +157,7 @@ def _from_model_item(item: dict[str, Any], text_numbers: set[float]) -> ParsedBi
     if spec is not None:
         spec = resolve_percent_variant(spec, name, unit)
 
-    # Качественный результат или значение-не-число («1:15-1:40»)
+    # Качественный результат или значение-не-число («1:10-1:30»)
     if value is None:
         if not value_text:
             return None
@@ -186,6 +192,68 @@ def _from_model_item(item: dict[str, Any], text_numbers: set[float]) -> ParsedBi
     return res
 
 
+def _literal(s: str) -> str:
+    """Для дословной сверки с бланком: без пробелов, регистра и разницы между тире."""
+    return re.sub(r"\s+", "", s.lower().replace("ё", "е")).translate({0x2013: "-", 0x2014: "-", 0x2011: "-"})
+
+
+def _from_model_parts(item: dict[str, Any], literal_text: str) -> list[ParsedBiomarker] | None:
+    """
+    Составной результат: модель переписала части и их нормы дословно, а числа, границы
+    и сравнение считаем здесь. None — разложить не удалось, показываем строку целиком.
+    """
+    name = str(item.get("name") or "").strip()
+    parts = item.get("parts")
+    if not name or not isinstance(parts, list) or not 2 <= len(parts) <= 6:
+        return None
+    unit = str(item.get("unit") or "").strip()[:48]
+    out: list[ParsedBiomarker] = []
+    for part in parts:
+        if not isinstance(part, dict):
+            return None
+        label = str(part.get("label") or "").strip()
+        value_raw = str(part.get("value") or "").strip()
+        ref_raw = str(part.get("ref_text") or "").strip()
+        if not label or not value_raw:
+            return None
+        seconds = parse_duration(value_raw)
+        if seconds is not None:
+            value, part_unit, ref = seconds, TIME_UNIT, parse_duration_range(ref_raw)
+        elif re.fullmatch(r"\d+(?:[.,]\d+)?", value_raw):
+            value, part_unit, ref = float(value_raw.replace(",", ".")), unit, parse_number_range(ref_raw)
+        else:
+            return None
+        low, high = ref or (None, None)
+
+        code = None
+        if is_sukharev(name) and part_unit == TIME_UNIT:
+            code = {"нач": "CLOT_SUKHAREV_START", "кон": "CLOT_SUKHAREV_END"}.get(label.lower()[:3])
+        full_name = f"{name}, {label}"
+        if code:
+            res = build_parsed_biomarker(SPEC_BY_CODE[code], full_name, value, part_unit, low, high)
+        else:
+            res = ParsedBiomarker(
+                canonical_code=_other_code(full_name),
+                display_name=full_name[:160],
+                raw_name=full_name[:200],
+                raw_value=value,
+                raw_unit=part_unit,
+                normalized_value=value,
+                normalized_unit=part_unit,
+                ref_low=low,
+                ref_high=high,
+                status_flag=status_for_value(value, low, high),
+                needs_confirmation=False,
+            )
+        # Того, чего нет в бланке слово в слово, модель придумать не должна
+        if _literal(value_raw) not in literal_text or (ref_raw and _literal(ref_raw) not in literal_text):
+            res.needs_confirmation = True
+        out.append(res)
+    if len({r.canonical_code for r in out}) != len(out):
+        return None
+    return out
+
+
 def _adhoc_spec(name: str) -> BiomarkerSpec:
     return BiomarkerSpec(_other_code(name), name[:160], "", 0, 0, (), {}, True)
 
@@ -196,6 +264,9 @@ def merge_with_regex(model_items: list[ParsedBiomarker], regex_items: list[Parse
     просим человека проверить. Чего модель не нашла, а регулярный разбор нашёл — добавляем.
     """
     by_code = {r.canonical_code: r for r in regex_items}
+    if "CLOT_SUKHAREV_START" in by_code:
+        # Встроенное правило разложило строку на начало и конец: целиком она уже не нужна
+        model_items = [m for m in model_items if not (m.value_text and is_sukharev(m.raw_name))]
     out: list[ParsedBiomarker] = []
     seen: set[str] = set()
     for m in model_items:
@@ -206,6 +277,12 @@ def merge_with_regex(model_items: list[ParsedBiomarker], regex_items: list[Parse
         if r is not None:
             if r.value_text is None and m.value_text is None:
                 if abs(r.raw_value - m.raw_value) > 1e-6 * max(1.0, abs(r.raw_value)):
+                    m.needs_confirmation = True
+                if (
+                    m.raw_unit == TIME_UNIT
+                    and None not in (r.ref_low, m.ref_low, r.ref_high, m.ref_high)
+                    and (r.ref_low, r.ref_high) != (m.ref_low, m.ref_high)
+                ):
                     m.needs_confirmation = True
                 # Нормы нет у модели, но есть в регулярном разборе — берём её
                 if m.ref_low is None and m.ref_high is None and (r.ref_low is not None or r.ref_high is not None):
@@ -245,7 +322,16 @@ def extract_lab_results(scrubbed_text: str) -> tuple[list[ParsedBiomarker], str 
         return regex_items, regex_date, "regex"
 
     text_numbers = _numbers_in_text(scrubbed_text)
-    model_items = [p for p in (_from_model_item(i, text_numbers) for i in raw_items if isinstance(i, dict)) if p]
+    literal_text = _literal(scrubbed_text)
+    model_items: list[ParsedBiomarker] = []
+    for raw in raw_items:
+        if not isinstance(raw, dict):
+            continue
+        parts = _from_model_parts(raw, literal_text)
+        if parts:
+            model_items.extend(parts)
+        elif (single := _from_model_item(raw, text_numbers)) is not None:
+            model_items.append(single)
     if not model_items:
         return regex_items, regex_date, "regex"
 
@@ -258,3 +344,57 @@ def extract_lab_results(scrubbed_text: str) -> tuple[list[ParsedBiomarker], str 
             doc_date = model_date
 
     return merge_with_regex(model_items, regex_items), doc_date, "model"
+
+
+# «ммоль/л», прочитанное латиницей: «umonb/n», «muonb/n». Настоящих единиц с «/n» не бывает
+_GARBLED_UNIT = re.compile(r"[A-Za-z]{2,8}/n")
+
+
+def reconcile_ocr_readings(items: list[ParsedBiomarker], check_text: str) -> list[ParsedBiomarker]:
+    """
+    Скан и фото читаются дважды. Если во втором прочтении у показателя другое число или норма
+    либо его числа там нет совсем, цифра могла исказиться: просим человека проверить.
+    Если число совпало, а единица или норма в первом прочтении не разобралась, берём её из второго.
+    """
+    second = {b.canonical_code: b for b in parse_lab_biomarkers(check_text) if b.value_text is None}
+    numbers = _numbers_in_text(check_text)
+
+    def close(a: float, b: float) -> bool:
+        return abs(a - b) <= 1e-6 * max(1.0, abs(a))
+
+    out: list[ParsedBiomarker] = []
+    for item in items:
+        other = second.get(item.canonical_code)
+        if item.value_text is not None:
+            out.append(item)
+            continue
+        if other is None:
+            if round(item.raw_value, 6) not in numbers:
+                item.needs_confirmation = True
+            out.append(item)
+            continue
+        if not close(item.raw_value, other.raw_value):
+            item.needs_confirmation = True
+            out.append(item)
+            continue
+        has_ref = item.ref_low is not None or item.ref_high is not None
+        other_has_ref = other.ref_low is not None or other.ref_high is not None
+        if item.needs_confirmation and not other.needs_confirmation:
+            # Второе прочтение разобрало строку целиком: число то же, а единица известна
+            if has_ref and other_has_ref and (item.ref_low, item.ref_high) != (other.ref_low, other.ref_high):
+                other.needs_confirmation = True
+            item = other
+        elif not has_ref and other_has_ref and item.normalized_unit == other.normalized_unit:
+            item.ref_low, item.ref_high, item.status_flag = other.ref_low, other.ref_high, other.status_flag
+        elif has_ref and other_has_ref and item.normalized_unit == other.normalized_unit:
+            # Неверно прочитанная норма даёт ложное «в норме», поэтому сверяем и её
+            for a, b in ((item.ref_low, other.ref_low), (item.ref_high, other.ref_high)):
+                if (a is None) != (b is None) or (a is not None and b is not None and not close(a, b)):
+                    item.needs_confirmation = True
+        out.append(item)
+    for item in out:
+        spec = SPEC_BY_CODE.get(item.canonical_code)
+        if spec is not None and item.needs_confirmation and _GARBLED_UNIT.fullmatch(item.raw_unit):
+            # Показываем обычную единицу показателя вместо мусора, но просим сверить с бланком
+            item.raw_unit = item.normalized_unit = spec.canonical_unit
+    return out

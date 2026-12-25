@@ -13,3 +13,5 @@ redis>=5.0
 faster-whisper==1.2.1
 # av 17+ несовместим с faster-whisper 1.2.1 (убран metadata_errors)
 av==16.0.1
+# Открывает фото (в том числе WebP) и готовит их к распознаванию
+opencv-python-headless==5.1.0.95

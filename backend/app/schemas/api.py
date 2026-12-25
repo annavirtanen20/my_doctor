@@ -115,8 +115,14 @@ class TextDocumentIngestRequest(BaseModel):
 
 class BiomarkerConfirmItem(BaseModel):
     biomarker_id: str
-    corrected_value: float | None = None
+    corrected_value: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    corrected_text: str | None = Field(default=None, max_length=80)  # для качественных тестов
+    # Норма в единицах бланка. Меняется, только если поле прислано; null — нормы на бланке нет
+    corrected_ref_low: float | None = Field(default=None, allow_inf_nan=False)
+    corrected_ref_high: float | None = Field(default=None, allow_inf_nan=False)
     confirmed: bool = True
+    # Показателя нет на бланке: строка распознана по ошибке, убираем её
+    remove: bool = False
 
 
 class DocumentConfirmRequest(BaseModel):

@@ -19,6 +19,8 @@ class ScrubResult:
     matched_spans: list[str] = field(default_factory=list)
     # Сколько страниц/картинок пришлось распознавать (скан без текстового слоя)
     ocr_pages: int = 0
+    # Второе прочтение скана для сверки цифр. Не обезличено: только в памяти, не сохранять и не отправлять
+    ocr_check_text: str | None = field(default=None, repr=False)
 
 
 # Словарь стоп-слов, чтобы медицинские термины из 3 слов с заглавной не путались с ФИО
@@ -83,6 +85,15 @@ PII_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
         re.compile(
             r"((?:Пациент|ФИО|Ф\.И\.О\.|Заказчик|Плательщик|Обследуемый|Больной|Врач)\s*[:\-–]\s*)"
             r"([А-ЯЁ][а-яё\-]+(?:\s+[А-ЯЁ][а-яё\-]+){1,2}|[А-ЯЁ]{2,}(?:\s+[А-ЯЁ]{2,}){1,2})",
+        ),
+        r"\1[ФИО СКРЫТО]",
+    ),
+    (
+        # «Пациент: Иванов И И Год р.: 1950»: инициалы без точек, рядом другие поля шапки
+        "labeled_fio_initials",
+        re.compile(
+            r"((?:Пациент(?:ка)?|ФИО|Ф\.И\.О\.|Заказчик|Плательщик|Обследуемый|Больной|Врач)[ \t]*[:;\-–][ \t]*)"
+            r"((?:[А-ЯЁ][а-яё\-]{2,}|[А-ЯЁ][А-ЯЁ\-]{2,})[ \t]+[А-ЯЁ]\.?[ \t]?(?:[А-ЯЁ]\.?)?)(?![А-Яа-яЁё])",
         ),
         r"\1[ФИО СКРЫТО]",
     ),
@@ -234,7 +245,7 @@ def scrub_text_pii(raw_text: str) -> ScrubResult:
                 except ValueError:
                     pass
                 matched_spans.append(full_match)
-            elif pii_type == "labeled_fio" and len(m.groups()) >= 2:
+            elif pii_type in ("labeled_fio", "labeled_fio_initials") and len(m.groups()) >= 2:
                 matched_spans.append(m.group(2))
             else:
                 matched_spans.append(full_match)
@@ -360,6 +371,36 @@ def _hide_values_under_labels(text: str) -> tuple[str, int, list[str], list[str]
     return "\n".join(lines), count, kinds, fragments, birth_year
 
 
+# На фото фамилия бывает прочитана с ошибкой («J punyu BB») и на имя не похожа. Поэтому в распознанном
+# тексте скрываем после «Пациент:» всё до следующего поля шапки или конца строки.
+_OCR_PATIENT_FIELD = re.compile(
+    r"((?<![\wА-Яа-яЁё])(?:Пациент(?:ка)?|Ф\.?\s?И\.?\s?О\.?|Фамилия)[ \t]*[:;][ \t]*)"
+    r"(\S[^\n]*?)(?=[ \t]*(?:(?:Год|Дата|Пол|Код|Возраст)(?![а-яё])|№|\d|$))",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def scrub_ocr_text(raw_text: str) -> ScrubResult:
+    """Очистка текста, распознанного с фото или скана: scrub_document_text и строгое правило для ФИО."""
+    names: list[str] = []
+
+    def hide(m: re.Match[str]) -> str:
+        names.append(m.group(2).strip())
+        return m.group(1) + "[ФИО СКРЫТО]"
+
+    text = _OCR_PATIENT_FIELD.sub(hide, raw_text)
+    # Та же фамилия может стоять ещё где-то на бланке (подпись, следующая страница)
+    for word in {w for name in names for w in re.findall(r"[А-ЯЁ][А-Яа-яЁё]{3,}", name)}:
+        text = re.sub(rf"(?<![А-Яа-яЁё]){re.escape(word)}(?![А-Яа-яЁё])", "[ФИО СКРЫТО]", text, flags=re.IGNORECASE)
+    res = scrub_document_text(text)
+    if names:
+        res.redacted_count += len(names)
+        res.matched_spans = names + res.matched_spans
+        if "labeled_fio" not in res.redacted_types:
+            res.redacted_types = ["labeled_fio", *res.redacted_types]
+    return res
+
+
 def scrub_document_text(raw_text: str) -> ScrubResult:
     """
     Полная очистка текста документа (бланк, выписка, протокол) перед сохранением и отправкой в ИИ:
@@ -392,20 +433,28 @@ def scrub_pdf_bytes_in_memory(pdf_bytes: bytes) -> tuple[bytes, ScrubResult]:
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     try:
         pages_text: list[str] = []
+        check_text: list[str] = []
         ocr_pages = 0
         for page in doc:
             text = page.get_text("text")
             # Скан без текстового слоя: распознаём на сервере, в памяти
             if page_needs_ocr(text) and ocr_pages < MAX_OCR_PAGES:
                 recognized = ocr_pdf_page(page)
-                if recognized.strip():
-                    text = recognized
+                if recognized.text.strip():
+                    text = recognized.text
+                    check_text.append(recognized.check_text)
                     ocr_pages += 1
+                else:
+                    check_text.append(text)
+            else:
+                check_text.append(text)
             pages_text.append(text)
         full_raw_text = "\n".join(pages_text)
 
-        scrub_res = scrub_document_text(full_raw_text)
+        scrub_res = scrub_ocr_text(full_raw_text) if ocr_pages else scrub_document_text(full_raw_text)
         scrub_res.ocr_pages = ocr_pages
+        if ocr_pages:
+            scrub_res.ocr_check_text = "\n".join(check_text)
 
         # Выжигаем найденные фрагменты ПДн непосредственно из векторного/текстового слоя PDF
         unique_spans = {s.strip() for s in scrub_res.matched_spans if len(s.strip()) >= 4}
@@ -461,9 +510,26 @@ def _scrub_json_strings(value: Any) -> Any:
     return value
 
 
-def scrub_image_document_in_memory(image_bytes: bytes) -> ScrubResult:
-    """Фото бланка или выписки: распознаём текст на сервере и чистим его от ПДн."""
-    text = ocr_image_bytes(image_bytes)
-    res = scrub_document_text(text)
-    res.ocr_pages = 1 if text.strip() else 0
+class PageNotRecognized(ValueError):
+    """На одной из фотографий не нашлось текста. page — номер с единицы."""
+
+    def __init__(self, page: int) -> None:
+        super().__init__(f"page {page}")
+        self.page = page
+
+
+def scrub_image_document_in_memory(*images: bytes) -> ScrubResult:
+    """
+    Фото бланка или выписки, одно или несколько страниц одного документа:
+    распознаём текст на сервере, склеиваем страницы по порядку и чистим от ПДн.
+    """
+    pages = []
+    for number, image in enumerate(images, start=1):
+        page = ocr_image_bytes(image)
+        if not page.text.strip():
+            raise PageNotRecognized(number)
+        pages.append(page)
+    res = scrub_ocr_text("\n".join(p.text for p in pages))
+    res.ocr_pages = len(pages)
+    res.ocr_check_text = "\n".join(p.check_text for p in pages)
     return res

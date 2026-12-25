@@ -15,6 +15,7 @@ import {
   TrendSeries,
 } from "@/lib/api";
 import { BiomarkerCard } from "@/components/BiomarkerCard";
+import { BiomarkerCheckRow, type BiomarkerCorrection } from "@/components/BiomarkerCheckRow";
 import { ConsiliumView, type CurrentConsult } from "@/components/ConsiliumView";
 import { EmergencyScreen, RedFlagInfo } from "@/components/EmergencyScreen";
 import { LoginSheet } from "@/components/LoginSheet";
@@ -22,6 +23,8 @@ import {
   DOCUMENT_DESKTOP_ACCEPT,
   DOCUMENT_NOTE,
   DOCUMENT_OPTIONS,
+  isImage,
+  prepareDocumentPhoto,
   useFilePicker,
 } from "@/components/AttachmentPicker";
 import { AccountCard } from "@/components/AccountCard";
@@ -48,6 +51,9 @@ type TabKey = "help" | "records" | "doctor" | "profile";
 function toInputStatus(s: AnswerStatus | undefined): AnswerStatusInput {
   return s === "none" || s === "dont_know" ? s : "unknown";
 }
+
+// Совпадает с MAX_PHOTO_PAGES в backend/app/api/routes.py
+const MAX_PHOTO_PAGES = 6;
 
 function ingestResultText(doc: MedicalDoc): string {
   const hidden = `Личные данные удалены (${doc.pii_redacted_count})`;
@@ -107,6 +113,8 @@ export default function HomePage() {
   const [showPasteBox, setShowPasteBox] = useState<boolean>(false);
   const [dragActive, setDragActive] = useState<boolean>(false);
   const [uploading, setUploading] = useState<boolean>(false);
+  // Фото, про которые ждём ответа: один документ или разные
+  const [pendingPhotos, setPendingPhotos] = useState<File[]>([]);
 
   function showToast(type: "ok" | "err", text: string) {
     setToast({ type, text });
@@ -257,35 +265,72 @@ export default function HomePage() {
     }
   }
 
-  async function processFile(file: File) {
-    if (!accountId) return;
-    setUploading(true);
-    setToast(null);
+  /** Загружает один документ: файл или несколько фото его страниц. Возвращает текст для уведомления. */
+  async function uploadDocument(files: File[]): Promise<{ ok: boolean; text: string }> {
     try {
       const fd = new FormData();
       fd.append("account_id", accountId);
       fd.append("doc_type", "auto");
-      fd.append("file", file);
+      for (const [i, file] of files.entries()) {
+        const { blob, name } = isImage(file) ? await prepareDocumentPhoto(file) : { blob: file, name: file.name };
+        fd.append(i === 0 ? "file" : "more_pages", blob, name);
+      }
       const doc = await apiFetch<MedicalDoc>("/documents/upload", {
         method: "POST",
         body: fd,
       });
-      showToast("ok", `Документ добавлен. ${ingestResultText(doc)}`);
-      await refreshAll(accountId);
+      return { ok: true, text: `Документ добавлен. ${ingestResultText(doc)}` };
     } catch (err: any) {
-      showToast(
-        "err",
-        apiErrorMessage(err, "Не получилось загрузить файл. Проверьте, что это PDF, фото или текст, и попробуйте ещё раз.")
-      );
+      return {
+        ok: false,
+        text: apiErrorMessage(err, "Не получилось загрузить файл. Проверьте, что это PDF, фото или текст, и попробуйте ещё раз."),
+      };
+    }
+  }
+
+  /** Загружает документы по очереди. Ошибка одного файла не должна затеряться за успехом следующего. */
+  async function uploadDocuments(groups: File[][]) {
+    if (!accountId || !groups.length) return;
+    setUploading(true);
+    setToast(null);
+    const failed: string[] = [];
+    let lastOk = "";
+    try {
+      for (const files of groups) {
+        const res = await uploadDocument(files);
+        if (res.ok) lastOk = res.text;
+        else failed.push(groups.length > 1 ? `«${files[0].name}»: ${res.text}` : res.text);
+      }
+      if (failed.length) {
+        const added = groups.length - failed.length;
+        showToast("err", `${added ? `Добавлено документов: ${added}. ` : ""}${failed.join(" ")}`);
+      } else {
+        showToast("ok", groups.length > 1 ? `Добавлено документов: ${groups.length}.` : lastOk);
+      }
+      await refreshAll(accountId);
     } finally {
       setUploading(false);
     }
   }
 
-  // Несколько файлов загружаем по очереди: каждый бланк распознаётся отдельно
+  // Несколько фото сразу: это могут быть страницы одного бланка, поэтому спрашиваем.
+  // Остальные файлы (PDF, текст) загружаем по одному, каждый как свой документ.
   async function processFiles(list: FileList | File[] | null) {
     const files = Array.from(list || []);
-    for (const file of files) await processFile(file);
+    if (!files.length || uploading) return;
+    const photos = files.filter(isImage);
+    if (photos.length < 2) {
+      setPendingPhotos([]);
+      return uploadDocuments(files.map((f) => [f]));
+    }
+    setPendingPhotos(photos);
+    await uploadDocuments(files.filter((f) => !isImage(f)).map((f) => [f]));
+  }
+
+  function submitPhotos(asOne: boolean) {
+    const photos = pendingPhotos;
+    setPendingPhotos([]);
+    void uploadDocuments(asOne ? [photos] : photos.map((f) => [f]));
   }
 
   // Тот же выбор файлов, что у «+» под жалобой: на телефоне меню с камерой, на компьютере диалог
@@ -357,18 +402,23 @@ export default function HomePage() {
     }
   }
 
-  async function handleConfirmBiomarker(docId: string, biomarkerId: string) {
+  async function handleCheckBiomarker(docId: string, biomarkerId: string, fix: BiomarkerCorrection): Promise<boolean> {
     try {
       await apiFetch(`/documents/${docId}/confirm`, {
         method: "POST",
         body: JSON.stringify({
-          items: [{ biomarker_id: biomarkerId, confirmed: true }],
+          items: [{ biomarker_id: biomarkerId, confirmed: true, ...fix }],
         }),
       });
-      showToast("ok", "Значение подтверждено.");
+      showToast(
+        "ok",
+        fix.remove ? "Показатель убран." : Object.keys(fix).length ? "Показатель исправлен." : "Показатель подтверждён."
+      );
       await refreshAll(accountId);
+      return true;
     } catch (err: any) {
-      showToast("err", `Не удалось подтвердить: ${err.message}`);
+      showToast("err", apiErrorMessage(err, "Не получилось сохранить. Попробуйте ещё раз."));
+      return false;
     }
   }
 
@@ -631,9 +681,47 @@ export default function HomePage() {
               </div>
               <p className="mt-2.5 text-sm text-slate-500">
                 {docPicker.isTouch
-                  ? "Сфотографируйте документ, выберите фото из галереи или PDF"
-                  : "Фото или PDF: перетащите сюда или вставьте скриншот"}
+                  ? "Сфотографируйте документ, выберите из галереи одно или несколько фото или PDF"
+                  : "Фото (можно несколько сразу) или PDF: перетащите сюда или вставьте скриншот"}
               </p>
+
+              {pendingPhotos.length > 1 && (
+                <div role="group" aria-label="Как добавить фото" className="mt-4 rounded-2xl bg-teal-50 border border-teal-200 p-4">
+                  <p className="text-base font-semibold text-slate-900">
+                    Выбрано фото: {pendingPhotos.length}. Это страницы одного документа?
+                  </p>
+                  <p className="mt-1 text-sm text-slate-600">
+                    {pendingPhotos.length > MAX_PHOTO_PAGES
+                      ? `В один документ можно объединить не больше ${MAX_PHOTO_PAGES} фото.`
+                      : "Например, один бланк на двух листах с одной датой."}
+                  </p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={uploading || pendingPhotos.length > MAX_PHOTO_PAGES}
+                      onClick={() => submitPhotos(true)}
+                      className="min-h-[44px] px-4 py-2 rounded-xl bg-teal-700 text-white text-sm font-semibold hover:bg-teal-800 disabled:opacity-40"
+                    >
+                      Да, один документ
+                    </button>
+                    <button
+                      type="button"
+                      disabled={uploading}
+                      onClick={() => submitPhotos(false)}
+                      className="min-h-[44px] px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-sm font-semibold hover:bg-slate-50 disabled:opacity-40"
+                    >
+                      Нет, разные документы
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPendingPhotos([])}
+                      className="min-h-[44px] px-3 py-2 text-sm font-medium text-slate-600 hover:text-slate-900"
+                    >
+                      Отмена
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {showPasteBox && (
                 <div className="mt-4 pt-4 border-t border-slate-100">
@@ -777,25 +865,16 @@ export default function HomePage() {
                       {doc.biomarkers.some((b) => b.needs_confirmation) && (
                         <div className="mt-3 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-2">
                           <div className="font-bold">
-                            Проверьте, правильно ли распознаны цифры:
+                            Сверьте с бланком. Если что-то распознано неверно, нажмите «Исправить».
                           </div>
                           {doc.biomarkers
                             .filter((b) => b.needs_confirmation)
                             .map((b) => (
-                              <div
+                              <BiomarkerCheckRow
                                 key={b.id}
-                                className="flex items-center justify-between gap-2 bg-white/80 rounded-lg px-3 py-2"
-                              >
-                                <span>
-                                  {b.display_name}: <b>{b.value_text ?? b.raw_value}</b> {b.raw_unit}
-                                </span>
-                                <button
-                                  onClick={() => handleConfirmBiomarker(doc.id, b.id)}
-                                  className="px-3 py-1 rounded-lg bg-amber-700 text-white font-semibold hover:bg-amber-800"
-                                >
-                                  Всё верно
-                                </button>
-                              </div>
+                                item={b}
+                                onSubmit={(fix) => handleCheckBiomarker(doc.id, b.id, fix)}
+                              />
                             ))}
                         </div>
                       )}

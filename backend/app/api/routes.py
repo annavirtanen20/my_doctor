@@ -69,9 +69,10 @@ from app.services.lab_parser import (
     detect_document_date,
     detect_lab_name,
     parse_lab_biomarkers,
+    qualitative_status,
     status_for_value,
 )
-from app.services.lab_extractor import extract_lab_results
+from app.services.lab_extractor import extract_lab_results, reconcile_ocr_readings
 from app.services.ocr import ocr_available
 from app.services.pii_ner import PiiServiceUnavailable
 from app.services.profile_fields import (
@@ -83,6 +84,7 @@ from app.services.profile_fields import (
 )
 from app.services.pii_scrubber import (
     scrub_document_text,
+    PageNotRecognized,
     scrub_image_document_in_memory,
     scrub_pdf_bytes_in_memory,
     scrub_text_pii,
@@ -345,6 +347,7 @@ def _ingest_scrubbed_document(
     detected_birth_year: int | None,
     explicit_date: str | None = None,
     keep_title: bool = True,
+    ocr_check_text: str | None = None,
 ) -> MedicalDocument:
     if account.birth_year is None and detected_birth_year is not None:
         account.birth_year = detected_birth_year
@@ -360,6 +363,8 @@ def _ingest_scrubbed_document(
     if doc_type == LAB_REPORT:
         # Таблицу бланка читает внешняя модель (по обезличенному тексту), регулярный разбор — сверка и запас
         parsed_bios, study_date, _source = extract_lab_results(scrub_text)
+        if ocr_check_text is not None:
+            parsed_bios = reconcile_ocr_readings(parsed_bios, ocr_check_text)
         summary = (
             f"Извлечено показателей: {len(parsed_bios)}"
             if parsed_bios
@@ -454,6 +459,15 @@ def ingest_text_document(
     return _doc_to_out(doc)
 
 
+MAX_PHOTO_PAGES = 6
+
+
+def _is_image_upload(file: UploadFile) -> bool:
+    return (file.content_type or "").lower().startswith("image/") or (file.filename or "").lower().endswith(
+        (*IMAGE_EXTENSIONS, ".heic", ".heif")
+    )
+
+
 @router.post("/documents/upload", response_model=DocumentOut)
 async def upload_document_file(
     request: Request,
@@ -461,15 +475,26 @@ async def upload_document_file(
     doc_type: str = Form("auto"),
     doc_date: str | None = Form(None),
     file: UploadFile = File(...),
+    # Остальные страницы того же документа, если его сняли несколькими фото
+    more_pages: list[UploadFile] = File([]),
     db: Session = Depends(get_db),
     account: Account = Depends(get_current_account),
 ) -> DocumentOut:
     ensure_owner(account_id, account)
     rate_limit.enforce("upload", request, account.id)
 
-    raw_bytes = await file.read()
-    if len(raw_bytes) > 15 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="Файл превышает лимит 15 МБ")
+    if len(more_pages) >= MAX_PHOTO_PAGES:
+        raise HTTPException(status_code=400, detail=f"В одном документе может быть не больше {MAX_PHOTO_PAGES} фото")
+    if more_pages and not all(_is_image_upload(f) for f in (file, *more_pages)):
+        raise HTTPException(status_code=400, detail="Объединить в один документ можно только фото")
+
+    pages: list[bytes] = []
+    for upload in (file, *more_pages):
+        page = await upload.read()
+        if len(page) > 15 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Файл превышает лимит 15 МБ")
+        pages.append(page)
+    raw_bytes = pages[0]
 
     filename = file.filename or "Бланк анализа"
     safe_title = scrub_text_pii(filename).scrubbed_text
@@ -483,14 +508,26 @@ async def upload_document_file(
             raise
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Не удалось прочитать PDF-файл: {exc}") from exc
-    elif ctype.startswith("image/") or filename.lower().endswith(IMAGE_EXTENSIONS):
+    elif _is_image_upload(file):
         # Фото бланка: распознаём текст у себя, сама картинка нигде не сохраняется
         if not ocr_available():
             raise HTTPException(
                 status_code=400,
                 detail="Распознавание фото на этом сервере не настроено. Загрузите PDF или вставьте текст.",
             )
-        scrub = await asyncio.to_thread(scrub_image_document_in_memory, raw_bytes)
+        if any((f.filename or "").lower().endswith((".heic", ".heif")) for f in (file, *more_pages)):
+            raise HTTPException(
+                status_code=400,
+                detail="Формат HEIC пока не поддерживается. Выберите фото из галереи телефона или сохраните его как JPEG.",
+            )
+        try:
+            scrub = await asyncio.to_thread(scrub_image_document_in_memory, *pages)
+        except PageNotRecognized as exc:
+            which = f" на фото {exc.page} из {len(pages)}" if len(pages) > 1 else ""
+            raise HTTPException(
+                status_code=400,
+                detail=f"Не получилось распознать текст{which}. Переснимите бланк ровно, при хорошем свете, или загрузите PDF.",
+            ) from exc
     else:
         try:
             decoded_text = raw_bytes.decode("utf-8", errors="replace")
@@ -517,6 +554,7 @@ async def upload_document_file(
         detected_birth_year=scrub.detected_birth_year,
         explicit_date=doc_date,
         keep_title=False,
+        ocr_check_text=scrub.ocr_check_text,
     )
     return _doc_to_out(doc)
 
@@ -579,10 +617,28 @@ def confirm_document_biomarkers(
         obs = by_id.get(item.biomarker_id)
         if not obs:
             continue
-        if item.corrected_value is not None and obs.value_text is None:
+        if item.remove:
+            doc.biomarkers.remove(obs)  # удаляется каскадом (delete-orphan)
+            continue
+        if obs.value_text is not None:
+            fixed = scrub_text_pii((item.corrected_text or "").strip()).scrubbed_text[:80]
+            if fixed:
+                obs.value_text = fixed
+                obs.status_flag = qualitative_status(fixed)
+        else:
             mult = obs.normalized_value / obs.raw_value if obs.raw_value != 0 else 1.0
-            obs.raw_value = item.corrected_value
-            obs.normalized_value = round(item.corrected_value * mult, 3)
+            sent = item.model_fields_set
+            low = item.corrected_ref_low if "corrected_ref_low" in sent else None
+            high = item.corrected_ref_high if "corrected_ref_high" in sent else None
+            if low is not None and high is not None and low > high:
+                raise HTTPException(status_code=400, detail="Нижняя граница нормы больше верхней")
+            if "corrected_ref_low" in sent:
+                obs.ref_low = round(low * mult, 3) if low is not None else None
+            if "corrected_ref_high" in sent:
+                obs.ref_high = round(high * mult, 3) if high is not None else None
+            if item.corrected_value is not None:
+                obs.raw_value = item.corrected_value
+                obs.normalized_value = round(item.corrected_value * mult, 3)
             obs.status_flag = status_for_value(obs.normalized_value, obs.ref_low, obs.ref_high)
         obs.confirmed_by_user = item.confirmed
         obs.needs_confirmation = not item.confirmed

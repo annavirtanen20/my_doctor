@@ -98,6 +98,14 @@ export interface TrendSeries {
   }[];
 }
 
+/** Время свёртывания хранится в секундах, а показывается как на бланке: 75 → «1:15». */
+export const TIME_UNIT = "мин:сек";
+
+export function formatTime(seconds: number): string {
+  const total = Math.round(seconds);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
 function sessionHeader(): Record<string, string> {
   if (typeof window === "undefined") return {};
   const token = window.localStorage.getItem("chtosomnoy_session_token");

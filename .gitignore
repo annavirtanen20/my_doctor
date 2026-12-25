@@ -21,3 +21,6 @@ uploads_tmp/
 backend_data/
 MASTER_PLAN.md
 prompt_master_plan.md
+# Копии базы: медицинские данные, в git не попадают
+backups/
+*.dump

@@ -1,5 +1,5 @@
 from sqlalchemy import create_engine, inspect, text
-from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.core.config import settings
 
@@ -55,9 +55,58 @@ def init_db() -> None:
             with engine.begin() as conn:
                 conn.execute(text(f"ALTER TABLE doctor_share_links ADD COLUMN {name} {col_type}"))
     _fix_urea_mg_dl()
+    _split_sukharev()
     # Вариант пола «Другой» убран из анкеты: старые записи переводим в «не указан».
     with engine.begin() as conn:
         conn.execute(text("UPDATE accounts SET sex = NULL WHERE sex = 'other'"))
+
+
+def _split_sukharev() -> None:
+    """
+    Раньше «Время свёртывания по Сухареву 1:10-1:30» хранилось одной строкой без сравнения с нормой.
+    Делим на начало и конец с нормой из сохранённого обезличенного текста. Повторный запуск ничего не меняет.
+    """
+    from app.db.models import BiomarkerObservation, MedicalDocument
+    from app.services.lab_parser import sukharev_biomarkers
+    from app.services.text_norms import find_sukharev, find_time_pair, is_sukharev
+
+    with Session(engine) as db:
+        rows = (
+            db.query(BiomarkerObservation, MedicalDocument.scrubbed_text)
+            .join(MedicalDocument, MedicalDocument.id == BiomarkerObservation.document_id)
+            .filter(BiomarkerObservation.value_text.isnot(None), BiomarkerObservation.canonical_code.like("X\\_%", escape="\\"))
+            .all()
+        )
+        for old, doc_text in rows:
+            if not is_sukharev(old.raw_name):
+                continue
+            found = find_sukharev(doc_text or "")
+            parts = sukharev_biomarkers(doc_text or "")
+            # Если человек исправил результат, он не совпадёт с текстом: такую строку не трогаем
+            if not parts or found is None or find_time_pair(old.value_text) != (found.start, found.end):
+                continue
+            for p in parts:
+                db.add(
+                    BiomarkerObservation(
+                        account_id=old.account_id,
+                        document_id=old.document_id,
+                        canonical_code=p.canonical_code,
+                        display_name=p.display_name,
+                        raw_name=p.raw_name,
+                        raw_value=p.raw_value,
+                        raw_unit=p.raw_unit,
+                        normalized_value=p.normalized_value,
+                        normalized_unit=p.normalized_unit,
+                        ref_low=p.ref_low,
+                        ref_high=p.ref_high,
+                        status_flag=p.status_flag,
+                        needs_confirmation=old.needs_confirmation,
+                        confirmed_by_user=old.confirmed_by_user,
+                        observed_date=old.observed_date,
+                    )
+                )
+            db.delete(old)
+        db.commit()
 
 
 # Старый множитель мочевины мг/дл → ммоль/л был от азота мочевины (0,357) вместо 0,1665.

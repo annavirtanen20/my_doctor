@@ -46,21 +46,38 @@ function canvasToJpeg(canvas: HTMLCanvasElement): Promise<Blob> {
   );
 }
 
-function fitSize(w: number, h: number) {
-  const k = Math.min(1, MAX_SIDE / Math.max(w, h));
+function fitSize(w: number, h: number, maxSide = MAX_SIDE) {
+  const k = Math.min(1, maxSide / Math.max(w, h));
   return { w: Math.round(w * k), h: Math.round(h * k) };
 }
 
 /** Уменьшает фото и перекодирует в JPEG: EXIF и геометка в новый файл не попадают. */
-async function downscaleImage(file: File): Promise<Blob> {
+async function downscaleImage(file: File, maxSide = MAX_SIDE): Promise<Blob> {
   const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" } as ImageBitmapOptions);
-  const { w, h } = fitSize(bitmap.width, bitmap.height);
+  const { w, h } = fitSize(bitmap.width, bitmap.height, maxSide);
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;
   canvas.getContext("2d")!.drawImage(bitmap, 0, 0, w, h);
   bitmap.close();
   return canvasToJpeg(canvas);
+}
+
+// Для распознавания бланка нужен крупный снимок: на 1600 px мелкие цифры читаются с ошибками
+const DOCUMENT_PHOTO_SIDE = 3200;
+const DOCUMENT_PHOTO_AS_IS_BYTES = 2 * 1024 * 1024;
+
+/** Фото бланка перед отправкой: тяжёлые снимки ужимаем, небольшие отправляем как есть. */
+export async function prepareDocumentPhoto(file: File): Promise<{ blob: Blob; name: string }> {
+  if (file.size <= DOCUMENT_PHOTO_AS_IS_BYTES && !/hei[cf]/i.test(`${file.type} ${file.name}`)) {
+    return { blob: file, name: file.name };
+  }
+  try {
+    return { blob: await downscaleImage(file, DOCUMENT_PHOTO_SIDE), name: "photo.jpg" };
+  } catch {
+    // браузер не умеет открыть формат: пусть решит сервер
+    return { blob: file, name: file.name };
+  }
 }
 
 /** Достаёт несколько кадров из видео прямо в браузере. Само видео никуда не отправляется. */
@@ -108,7 +125,7 @@ async function uploadForPrep(blob: Blob, filename: string): Promise<ConsiliumAtt
 function isVideo(f: File) {
   return f.type.startsWith("video/");
 }
-function isImage(f: File) {
+export function isImage(f: File) {
   return f.type.startsWith("image/") || /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(f.name);
 }
 

@@ -21,9 +21,9 @@ import pymupdf as fitz
 import re
 
 from app.core.config import is_local_dev
-from app.services.ocr import ocr_available, ocr_image_bytes
+from app.services.ocr import decode_image, ocr_available, ocr_image_bytes, ocr_image_plain
 from app.services.pii_ner import PiiServiceUnavailable
-from app.services.pii_scrubber import scrub_document_text, scrub_pdf_bytes_in_memory
+from app.services.pii_scrubber import scrub_document_text, scrub_ocr_text, scrub_pdf_bytes_in_memory
 
 # Фото считается снимком документа, если OCR нашёл в нём столько слов (от 3 букв).
 # На фото сыпи или горла OCR находит 0–3 «слова» мусора, на бланке — десятки.
@@ -36,12 +36,13 @@ def _photo_document_text(raw: bytes) -> str | None:
     if not ocr_available():
         return None
     try:
-        text = ocr_image_bytes(raw)
+        plain = ocr_image_plain(raw)
+        if len(_WORD_RE.findall(plain)) < DOCUMENT_PHOTO_MIN_WORDS:
+            return None
+        # Это документ: читаем ещё раз, с выравниванием фона и увеличением
+        return ocr_image_bytes(raw).text.strip() or plain
     except Exception:
         return None
-    if len(_WORD_RE.findall(text)) < DOCUMENT_PHOTO_MIN_WORDS:
-        return None
-    return text
 
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 MAX_IMAGE_SIDE = 1600
@@ -69,15 +70,14 @@ class PreparedImage:
 def sanitize_image_bytes(raw: bytes) -> PreparedImage:
     """Декодирует картинку, уменьшает и перекодирует в JPEG без метаданных."""
     try:
-        pix = fitz.Pixmap(raw)
-    except Exception as exc:
+        img = decode_image(raw)
+    except ValueError as exc:
         raise AttachmentError(
             "Не получилось открыть фото. Подойдут JPEG, PNG или WebP."
         ) from exc
 
-    if pix.alpha or pix.colorspace is None or pix.colorspace.n != 3:
-        # Приводим к RGB без прозрачности: JPEG её не поддерживает
-        pix = fitz.Pixmap(fitz.csRGB, pix, 0)
+    height, width = img.shape[:2]
+    pix = fitz.Pixmap(fitz.csRGB, width, height, img[:, :, ::-1].tobytes(), 0)
 
     # shrink уменьшает в 2^n раз — грубо, но достаточно, чтобы влезть в лимит
     n = 0
@@ -145,7 +145,7 @@ def prepare_attachment(filename: str, content_type: str | None, raw: bytes) -> d
         # Поэтому моделям уходит только распознанный и очищенный текст, без самой картинки.
         doc_text = _photo_document_text(base64.b64decode(img.data_base64))
         if doc_text is not None:
-            scrub = scrub_document_text(doc_text)
+            scrub = scrub_ocr_text(doc_text)
             text = scrub.scrubbed_text.strip()
             return {
                 "kind": "document",
