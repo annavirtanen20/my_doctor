@@ -33,6 +33,8 @@ interface Props {
   onSos: () => void;
   /** Сообщает странице, какой разбор сейчас на экране (или что его нет) */
   onCurrentResultChange?: (c: CurrentConsult | null) => void;
+  /** Подсказка «Установите приложение»: последней на первом экране, ниже блока про 103 */
+  installCard?: React.ReactNode;
 }
 
 type Stage = "input" | "interview" | "review" | "loading" | "result";
@@ -139,6 +141,7 @@ export function ConsiliumView({
   onRedFlag,
   onSos,
   onCurrentResultChange,
+  installCard,
 }: Props) {
   const [stage, setStage] = useState<Stage>("input");
   const [complaints, setComplaints] = useState("");
@@ -733,6 +736,7 @@ export function ConsiliumView({
               Не ждите разбора, звоните 103
             </button>
           </div>
+          {installCard}
         </aside>
 
         {history.length > 0 && (

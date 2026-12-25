@@ -28,6 +28,8 @@ import {
   useFilePicker,
 } from "@/components/AttachmentPicker";
 import { AccountCard } from "@/components/AccountCard";
+import { AppUpdate } from "@/components/AppUpdate";
+import { InstallCard } from "@/components/InstallCard";
 import AnswerStatusToggle from "@/components/AnswerStatusToggle";
 import { DoctorTab } from "@/components/DoctorTab";
 import { SHEET_NAME_KEY } from "@/components/DoctorSheet";
@@ -584,6 +586,7 @@ export default function HomePage() {
       </header>
 
       <main id="main" className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 sm:pt-8 space-y-6">
+        <AppUpdate />
         {toast && (
           <div
             role={toast.type === "err" ? "alert" : "status"}
@@ -906,6 +909,7 @@ export default function HomePage() {
             onLogout={handleLogout}
             onChanged={(next) => setMe(next)}
           />
+          <InstallCard place="profile" isAnonymous={me?.is_anonymous ?? true} onLogin={() => setLoginMode("login")} />
           <form
             onSubmit={handleSaveProfile}
             className="bg-white border border-slate-200/90 rounded-3xl p-5 sm:p-7 shadow-sm space-y-6"
@@ -1247,6 +1251,9 @@ export default function HomePage() {
             onRedFlag={(rf) => openEmergency(rf)}
             onSos={() => openEmergency(null)}
             onCurrentResultChange={setCurrentConsult}
+            installCard={
+              <InstallCard place="home" isAnonymous={me?.is_anonymous ?? true} onLogin={() => setLoginMode("login")} />
+            }
           />
         </div>
 
