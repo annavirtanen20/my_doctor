@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 import logging
@@ -18,6 +19,8 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+from typing import Iterator
 
 # Защита от картинок-«бомб»: читается при импорте cv2, поэтому стоит до него
 os.environ.setdefault("OPENCV_IO_MAX_IMAGE_PIXELS", str(100_000_000))
@@ -180,12 +183,43 @@ def recognize(img: np.ndarray) -> Recognized:
         return Recognized(_tidy(main.result()), _tidy(check.result()))
 
 
+class OcrBusy(RuntimeError):
+    """
+    Фото не прочитано не из-за снимка: очередь слишком длинная или Tesseract не уложился во время.
+    Наследуем не ValueError, и ловить как «плохое фото» нельзя: иначе человеку советуют переснять бланк,
+    а фото документа из жалобы ушло бы моделям картинкой, вместе с ФИО.
+    """
+
+
+# Одно чтение уже занимает все 4 ядра (два процесса Tesseract по 2 потока). Восемь одновременных
+# чтений мешали друг другу так, что ни одно не укладывалось во время, поэтому читаем по одному.
+_ocr_slot = threading.BoundedSemaphore(1)
+OCR_QUEUE_WAIT_SECONDS = 60.0
+
+
+@contextmanager
+def _ocr_queue() -> Iterator[None]:
+    if not _ocr_slot.acquire(timeout=OCR_QUEUE_WAIT_SECONDS):
+        logger.warning("OCR queue is full")
+        raise OcrBusy("queue")
+    try:
+        yield
+    except subprocess.TimeoutExpired as exc:
+        logger.warning("OCR timed out")
+        raise OcrBusy("timeout") from exc
+    finally:
+        _ocr_slot.release()
+
+
 def ocr_pdf_page(page: "fitz.Page") -> Recognized:
     """Распознаёт одну страницу PDF. Пустой результат, если OCR недоступен или не удался."""
     if not ocr_available():
         return Recognized()
     try:
-        return recognize(_pixmap_to_bgr(page.get_pixmap(dpi=OCR_DPI, colorspace=fitz.csRGB, alpha=False)))
+        with _ocr_queue():
+            return recognize(_pixmap_to_bgr(page.get_pixmap(dpi=OCR_DPI, colorspace=fitz.csRGB, alpha=False)))
+    except OcrBusy:
+        raise
     except Exception as exc:  # битая страница или сбой tesseract не должны ронять загрузку
         logger.warning("OCR failed on page %s: %s", page.number, type(exc).__name__)
         return Recognized()
@@ -196,7 +230,10 @@ def ocr_image_bytes(raw: bytes) -> Recognized:
     if not ocr_available():
         return Recognized()
     try:
-        return recognize(decode_image(raw))
+        with _ocr_queue():
+            return recognize(decode_image(raw))
+    except OcrBusy:
+        raise
     except Exception as exc:
         logger.warning("OCR failed on image: %s", type(exc).__name__)
         return Recognized()
@@ -206,11 +243,16 @@ def ocr_image_plain(raw: bytes) -> str:
     """
     Быстрое чтение без обработки снимка: только чтобы понять, документ ли на фото.
     Выравнивание фона усиливает фактуру кожи, и на фото сыпи появились бы лишние «слова».
+    Сбой чтения не означает «это не документ», поэтому здесь OcrBusy, а не пустая строка.
     """
     if not ocr_available():
         return ""
+    img = decode_image(raw)
     try:
-        return _tesseract(decode_image(raw), 3)
+        with _ocr_queue():
+            return _tesseract(img, 3)
+    except OcrBusy:
+        raise
     except Exception as exc:
         logger.warning("OCR failed on image: %s", type(exc).__name__)
-        return ""
+        raise OcrBusy("failed") from exc

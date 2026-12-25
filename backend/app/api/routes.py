@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import secrets
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from sqlalchemy import func
@@ -73,7 +74,7 @@ from app.services.lab_parser import (
     status_for_value,
 )
 from app.services.lab_extractor import extract_lab_results, reconcile_ocr_readings
-from app.services.ocr import ocr_available
+from app.services.ocr import OcrBusy, ocr_available
 from app.services.pii_ner import PiiServiceUnavailable
 from app.services.profile_fields import (
     ANSWER_STATUS_FIELDS,
@@ -91,6 +92,14 @@ from app.services.pii_scrubber import (
 )
 
 router = APIRouter()
+
+# Загрузки ждут очереди на распознавание в своих потоках. В общих потоках сервера они заняли бы
+# все места, и консилиум с голосовым вводом стояли бы вместе с ними.
+_ocr_pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="ocr")
+
+
+async def _in_ocr_pool(func: Callable[..., Any], *args: Any) -> Any:
+    return await asyncio.get_running_loop().run_in_executor(_ocr_pool, func, *args)
 
 
 def _refresh_account_snapshot(db: Session, account: Account) -> Account:
@@ -503,8 +512,8 @@ async def upload_document_file(
     if filename.lower().endswith(".pdf") or "pdf" in ctype:
         try:
             # OCR и разбор PDF занимают секунды: в отдельном потоке, чтобы сервер отвечал остальным
-            _clean_pdf_bytes, scrub = await asyncio.to_thread(scrub_pdf_bytes_in_memory, raw_bytes)
-        except PiiServiceUnavailable:
+            _clean_pdf_bytes, scrub = await _in_ocr_pool(scrub_pdf_bytes_in_memory, raw_bytes)
+        except (PiiServiceUnavailable, OcrBusy):
             raise
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Не удалось прочитать PDF-файл: {exc}") from exc
@@ -521,7 +530,7 @@ async def upload_document_file(
                 detail="Формат HEIC пока не поддерживается. Выберите фото из галереи телефона или сохраните его как JPEG.",
             )
         try:
-            scrub = await asyncio.to_thread(scrub_image_document_in_memory, *pages)
+            scrub = await _in_ocr_pool(scrub_image_document_in_memory, *pages)
         except PageNotRecognized as exc:
             which = f" на фото {exc.page} из {len(pages)}" if len(pages) > 1 else ""
             raise HTTPException(
@@ -983,7 +992,7 @@ async def prepare_consilium_attachment(
     raw = await file.read()
     try:
         # OCR фото и PDF в отдельном потоке: главный цикл сервера не блокируется
-        return await asyncio.to_thread(prepare_attachment, file.filename or "", file.content_type, raw)
+        return await _in_ocr_pool(prepare_attachment, file.filename or "", file.content_type, raw)
     except AttachmentError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

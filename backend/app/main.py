@@ -9,6 +9,7 @@ from app.api.routes import router as api_router
 from app.core.config import allowed_cors_origins, is_local_dev, settings
 from app.db.database import init_db
 from app.services import speech
+from app.services.ocr import OcrBusy
 from app.services.pii_ner import PiiServiceUnavailable
 
 
@@ -40,6 +41,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+
+@app.exception_handler(OcrBusy)
+async def _ocr_busy(_request: Request, _exc: OcrBusy) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Сейчас распознаётся много документов. Попробуйте ещё раз через минуту, переснимать не нужно."},
+    )
 
 
 @app.exception_handler(PiiServiceUnavailable)

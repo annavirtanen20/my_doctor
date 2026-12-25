@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 import json
 import re
 from typing import Any
@@ -372,12 +373,33 @@ def _hide_values_under_labels(text: str) -> tuple[str, int, list[str], list[str]
 
 
 # На фото фамилия бывает прочитана с ошибкой («J punyu BB») и на имя не похожа. Поэтому в распознанном
-# тексте скрываем после «Пациент:» всё до следующего поля шапки или конца строки.
+# тексте скрываем после «Пациент:» всё до следующего поля шапки или конца строки. На цифре не
+# останавливаемся: «К0валенко» — это тоже фамилия, и её хвост остался бы виден.
 _OCR_PATIENT_FIELD = re.compile(
     r"((?<![\wА-Яа-яЁё])(?:Пациент(?:ка)?|Ф\.?\s?И\.?\s?О\.?|Фамилия)[ \t]*[:;][ \t]*)"
-    r"(\S[^\n]*?)(?=[ \t]*(?:(?:Год|Дата|Пол|Код|Возраст)(?![а-яё])|№|\d|$))",
+    r"(\S[^\n]*?)(?=[ \t]*(?:(?<![\wА-Яа-яЁё])(?:Год|Дата|Пол|Код|Возраст)(?![\wа-яё])|№|$))",
     re.IGNORECASE | re.MULTILINE,
 )
+
+
+# Слова шапки и таблицы бланка: если они попали в строку «Пациент:», по всему документу их не стираем
+_FORM_WORDS = {
+    "анализы", "белок", "биохимия", "больница", "взятия", "врач", "время", "дата", "диагностика", "единицы",
+    "заказ", "заключение", "исследование", "исследований", "кровь", "материал", "моча", "норма", "общая", "общее",
+    "отделение", "пациент", "пациентка", "показатель", "поликлиника", "проба", "результаты", "сыворотка",
+}
+
+
+@lru_cache(maxsize=1)
+def _protected_words() -> frozenset[str]:
+    """Слова бланка и все слова из названий показателей каталога."""
+    from app.services.lab_parser import BIOMARKER_CATALOG
+
+    names = [name for spec in BIOMARKER_CATALOG for name in (spec.display_name, *spec.aliases)]
+    words = {w for name in names for w in re.findall(r"[а-яё]{4,}", name.lower())}
+    # «по Сухареву» в названии анализа не делает эту фамилию обычным словом
+    words -= {w for name in names for w in re.findall(r"\bпо ([а-яё]{4,})", name.lower())}
+    return frozenset(words | _FORM_WORDS | {w.lower() for w in MEDICAL_NON_NAME_WORDS})
 
 
 def scrub_ocr_text(raw_text: str) -> ScrubResult:
@@ -391,6 +413,8 @@ def scrub_ocr_text(raw_text: str) -> ScrubResult:
     text = _OCR_PATIENT_FIELD.sub(hide, raw_text)
     # Та же фамилия может стоять ещё где-то на бланке (подпись, следующая страница)
     for word in {w for name in names for w in re.findall(r"[А-ЯЁ][А-Яа-яЁё]{3,}", name)}:
+        if word.lower() in _protected_words():
+            continue
         text = re.sub(rf"(?<![А-Яа-яЁё]){re.escape(word)}(?![А-Яа-яЁё])", "[ФИО СКРЫТО]", text, flags=re.IGNORECASE)
     res = scrub_document_text(text)
     if names:

@@ -21,7 +21,7 @@ import pymupdf as fitz
 import re
 
 from app.core.config import is_local_dev
-from app.services.ocr import decode_image, ocr_available, ocr_image_bytes, ocr_image_plain
+from app.services.ocr import OcrBusy, decode_image, ocr_available, ocr_image_bytes, ocr_image_plain
 from app.services.pii_ner import PiiServiceUnavailable
 from app.services.pii_scrubber import scrub_document_text, scrub_ocr_text, scrub_pdf_bytes_in_memory
 
@@ -35,14 +35,12 @@ def _photo_document_text(raw: bytes) -> str | None:
     """Если на фото документ (бланк, выписка, рецепт), возвращает его текст; иначе None."""
     if not ocr_available():
         return None
-    try:
-        plain = ocr_image_plain(raw)
-        if len(_WORD_RE.findall(plain)) < DOCUMENT_PHOTO_MIN_WORDS:
-            return None
-        # Это документ: читаем ещё раз, с выравниванием фона и увеличением
-        return ocr_image_bytes(raw).text.strip() or plain
-    except Exception:
+    # OcrBusy не гасим: без прочтения не узнать, есть ли на фото ФИО, и картинку отправлять нельзя
+    plain = ocr_image_plain(raw)
+    if len(_WORD_RE.findall(plain)) < DOCUMENT_PHOTO_MIN_WORDS:
         return None
+    # Это документ: читаем ещё раз, с выравниванием фона и увеличением
+    return ocr_image_bytes(raw).text.strip() or plain
 
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 MAX_IMAGE_SIDE = 1600
@@ -168,7 +166,7 @@ def prepare_attachment(filename: str, content_type: str | None, raw: bytes) -> d
     if kind == "pdf":
         try:
             _clean, scrub = scrub_pdf_bytes_in_memory(raw)
-        except PiiServiceUnavailable:
+        except (PiiServiceUnavailable, OcrBusy):
             raise
         except Exception as exc:
             raise AttachmentError("Не получилось прочитать PDF") from exc
