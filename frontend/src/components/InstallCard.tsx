@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { APP_NAME } from "@/lib/api";
-import { promptInstall, useInstallState } from "@/lib/install";
+import { markInstalled, promptInstall, useInstallState } from "@/lib/install";
 import { ShareIcon } from "@/components/Icons";
 
 const DISMISSED_KEY = "chtosomnoy_install_dismissed";
@@ -77,6 +77,15 @@ export function InstallCard({ place, isAnonymous, onLogin }: Props) {
             className="min-h-[44px] px-5 rounded-xl bg-teal-50 border border-teal-200 text-teal-900 text-base font-semibold hover:bg-teal-100"
           >
             {showSteps ? "Скрыть" : "Как установить"}
+          </button>
+        )}
+        {!canPrompt && (
+          <button
+            type="button"
+            onClick={markInstalled}
+            className="min-h-[44px] px-4 rounded-xl text-base font-medium text-slate-600 hover:bg-slate-100"
+          >
+            Уже установлено
           </button>
         )}
         {place === "home" && (
