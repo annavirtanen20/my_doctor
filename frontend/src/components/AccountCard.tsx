@@ -47,7 +47,7 @@ export function AccountCard({ me, onLogin, onLink, onLogout, onChanged }: Props)
             onClick={onLogin}
             className="w-full sm:w-auto min-h-[48px] px-5 rounded-2xl bg-teal-700 text-white text-base font-semibold hover:bg-teal-800"
           >
-            Войти и сохранить данные
+            Войти
           </button>
         </div>
       ) : (

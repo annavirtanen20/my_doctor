@@ -219,7 +219,8 @@ def otp_verify(
         hint=challenge.hint,
     )
     out = _me(res.account, res.session.row, res.session.token)
-    out["merged_anonymous_data"] = res.merged_anonymous_data
+    out["guest_session_kept"] = res.guest_session_kept
+    out["guest_data_left"] = res.guest_data_left
     return out
 
 
@@ -281,5 +282,6 @@ async def oauth_finish(
         mode=mode,
     )
     out = _me(res.account, res.session.row, res.session.token)
-    out["merged_anonymous_data"] = res.merged_anonymous_data
+    out["guest_session_kept"] = res.guest_session_kept
+    out["guest_data_left"] = res.guest_data_left
     return out

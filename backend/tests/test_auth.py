@@ -1,4 +1,4 @@
-"""Вход, сессии, перенос анонимных данных и проверка владельца данных."""
+"""Вход, сессии, отдельное хранение гостевых данных и проверка владельца данных."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from sqlalchemy import text
 
 from app.core.config import settings
 from app.db.database import Base, SessionLocal, engine
-from app.db.models import Account, AuthChallenge, MedicalDocument
+from app.db.models import Account, AuthChallenge, ConsiliumSession, MedicalDocument
 from app.main import app
 from app.services import oauth_providers
 
@@ -163,30 +163,86 @@ def test_email_login_keeps_anonymous_data_and_stores_no_email():
                 assert "anna.test" not in str(row).lower()
 
 
-def test_login_on_second_device_merges_its_anonymous_data():
+def _login_to_existing(method: str, h: dict[str, str] | None, monkeypatch) -> dict:
+    """Вход одним и тем же способом: почта, телефон, Яндекс или VK."""
+    if method in ("email", "phone"):
+        r = otp_login(h, method, "same@example.ru" if method == "email" else "+79123456789")
+    else:
+        monkeypatch.setattr(settings, "yandex_client_id", "yid")
+        monkeypatch.setattr(settings, "yandex_client_secret", "ysecret")
+        monkeypatch.setattr(settings, "vk_client_id", "vkid")
+
+        async def fake_exchange(provider, code, verifier, state, device_id=None):
+            return "same-user"
+
+        monkeypatch.setattr(oauth_providers, "exchange_code_for_subject", fake_exchange)
+        start = client.post(f"/api/v1/auth/oauth/{method}/start", headers=h, json={})
+        assert start.status_code == 200, start.text
+        state = parse_qs(urlparse(start.json()["authorize_url"]).query)["state"][0]
+        r = client.post(f"/api/v1/auth/oauth/{method}/finish", headers=h, json={"state": state, "code": "c"})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _snapshot(h: dict[str, str], account_id: str) -> dict:
+    """Всё содержимое аккаунта: документы, анкета, разборы, показатели, ссылки врачу."""
+    return {
+        "docs": client.get(f"/api/v1/documents/{account_id}", headers=h).json(),
+        "profile": client.get(f"/api/v1/profile/{account_id}", headers=h).json(),
+        "trends": client.get(f"/api/v1/biomarkers/{account_id}/trends", headers=h).json(),
+        "history": client.get("/api/v1/consilium/history", headers=h).json(),
+        "links": client.get("/api/v1/doctor-share", headers=h).json(),
+    }
+
+
+@pytest.mark.parametrize("method", ["email", "phone", "yandex", "vk"])
+def test_login_to_existing_account_never_mixes_guest_data(method, monkeypatch):
+    # первая регистрация: гостевое остаётся с человеком
     h1, first = anon()
     add_doc(h1)
     client.post("/api/v1/profile", headers=h1, json={"allergies": ["Пенициллин"]})
-    acc = otp_login(h1, "phone", "8 (912) 345-67-89").json()
-    assert acc["account_id"] == first["account_id"]
+    reg = _login_to_existing(method, h1, monkeypatch)
+    assert reg["account_id"] == first["account_id"]
+    assert reg["guest_session_kept"] is False and reg["guest_data_left"] is False
+    before = _snapshot(bearer(reg), first["account_id"])
+    assert len(before["docs"]) == 1
 
-    h2, second = anon()
+    # другой браузер: гость загрузил чужое и вошёл в тот же аккаунт
+    h2, guest = anon()
     add_doc(h2)
-    client.post("/api/v1/profile", headers=h2, json={"birth_year": 1990, "allergies": ["Латекс"]})
-    r = otp_login(h2, "phone", "+7 912 345 67 89")
-    assert r.status_code == 200, r.text
-    data = r.json()
+    client.post(
+        "/api/v1/profile", headers=h2,
+        json={"birth_year": 1990, "allergies": ["Латекс"], "medications_status": "none"},
+    )
+    client.post("/api/v1/doctor-share", headers=h2, json={"ttl_minutes": 30})
+    with SessionLocal() as db:
+        db.add(ConsiliumSession(account_id=guest["account_id"], complaints="чужая жалоба"))
+        db.commit()
+    guest_before = _snapshot(h2, guest["account_id"])
+    assert len(guest_before["history"]) == 1 and len(guest_before["links"]) == 1
+
+    data = _login_to_existing(method, h2, monkeypatch)
     assert data["account_id"] == first["account_id"]
-    assert data["merged_anonymous_data"] is True
+    assert data["guest_session_kept"] is True and data["guest_data_left"] is True
 
     h3 = bearer(data)
-    docs = client.get(f"/api/v1/documents/{first['account_id']}", headers=h3).json()
-    assert len(docs) == 2
-    prof = client.get(f"/api/v1/profile/{first['account_id']}", headers=h3).json()
-    assert set(prof["allergies"]) >= {"Пенициллин", "Латекс"}
-    assert prof["birth_year"] == 1990
-    with SessionLocal() as db:
-        assert db.get(Account, second["account_id"]) is None
+    assert _snapshot(h3, first["account_id"]) == before
+    # сессия аккаунта не открывает гостевое
+    assert client.get(f"/api/v1/documents/{guest['account_id']}", headers=h3).status_code == 403
+
+    # выход (и «выйти на всех устройствах»): гостевое на месте и доступно прежней гостевой сессии
+    assert client.post("/api/v1/auth/logout-all", headers=h3).status_code == 200
+    assert client.get("/api/v1/auth/me", headers=h2).json()["is_anonymous"] is True
+    assert _snapshot(h2, guest["account_id"]) == guest_before
+
+
+def test_login_with_empty_guest_reports_nothing_left():
+    h1, _ = anon()
+    otp_login(h1, "email", "empty@example.ru")
+    h2, _ = anon()
+    data = otp_login(h2, "email", "empty@example.ru").json()
+    assert data["guest_session_kept"] is True
+    assert data["guest_data_left"] is False
 
 
 def test_link_second_method_and_conflicts():

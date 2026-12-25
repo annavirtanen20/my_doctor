@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   APP_NAME,
   apiErrorMessage,
@@ -33,7 +33,7 @@ import { InstallCard } from "@/components/InstallCard";
 import AnswerStatusToggle from "@/components/AnswerStatusToggle";
 import { DoctorTab } from "@/components/DoctorTab";
 import { SHEET_NAME_KEY } from "@/components/DoctorSheet";
-import { Me, authPost, clearSession, ensureSession } from "@/lib/auth";
+import { Me, authPost, clearSession, ensureSession, loginNotice } from "@/lib/auth";
 import {
   AlertTriangleIcon,
   CheckCircleIcon,
@@ -79,6 +79,8 @@ const BLOOD_TYPES = [
 
 export default function HomePage() {
   const [accountId, setAccountId] = useState<string>("");
+  // Чей аккаунт на экране прямо сейчас: ответ, пришедший после входа или выхода, показывать нельзя
+  const accountRef = useRef("");
   const [me, setMe] = useState<Me | null>(null);
   const [loginMode, setLoginMode] = useState<"login" | "link" | null>(null);
   const [activeTab, setActiveTab] = useState<TabKey>("help");
@@ -138,10 +140,17 @@ export default function HomePage() {
     setChronicStatus("unknown");
     setMedsStatus("unknown");
     setProfileState("loading");
+    // Введённое, но не сохранённое: чужое не должно уйти в другой аккаунт следующим сохранением
+    setNewChronic("");
+    setNewAllergy("");
+    setRawPasteText("");
+    setShowPasteBox(false);
+    setPendingPhotos([]);
   }
 
   async function applySession(next: Me) {
-    const switched = next.account_id !== accountId;
+    const switched = next.account_id !== accountRef.current;
+    accountRef.current = next.account_id;
     setMe(next);
     setAccountId(next.account_id);
     if (switched) resetLocalState();
@@ -184,9 +193,7 @@ export default function HomePage() {
       "ok",
       wasLink
         ? "Способ входа добавлен."
-        : next.merged_anonymous_data
-          ? "Вы вошли. Данные с этого устройства добавлены в ваш аккаунт."
-          : "Вы вошли. Теперь данные не потеряются при смене телефона."
+        : loginNotice(next)
     );
   }
 
@@ -228,9 +235,11 @@ export default function HomePage() {
   }
 
   async function loadProfile(accId: string) {
+    if (accountRef.current !== accId) return;
     setProfileState("loading");
     try {
       const prof = await apiFetch<ProfileData>(`/profile/${accId}`);
+      if (accountRef.current !== accId) return;
       setProfile(prof);
       setBirthYear(prof.birth_year ? String(prof.birth_year) : "");
       // Вариант «Другой» убран: старое значение показываем как «Не указан».
@@ -248,19 +257,22 @@ export default function HomePage() {
       setMedsStatus(toInputStatus(prof.medications_status));
       setProfileState("ready");
     } catch {
-      setProfileState("error");
+      if (accountRef.current === accId) setProfileState("error");
     }
   }
 
   async function refreshAll(accId: string) {
+    if (accountRef.current !== accId) return;
     // Анкета грузится отдельно: сбой анализов не должен оставлять форму пустой и доступной для сохранения
     void loadProfile(accId);
     try {
       const docs = await apiFetch<MedicalDoc[]>(`/documents/${accId}`);
+      if (accountRef.current !== accId) return;
       setDocuments(docs);
       const tr = await apiFetch<{ series: TrendSeries[] }>(
         `/biomarkers/${accId}/trends`
       );
+      if (accountRef.current !== accId) return;
       setTrends(tr.series);
     } catch {
       // Backend might be starting up
@@ -483,7 +495,7 @@ export default function HomePage() {
     // ФИО для листа врача хранится только в браузере: при выходе и удалении его тоже стираем
     window.localStorage.removeItem(SHEET_NAME_KEY);
     await initSession();
-    showToast("ok", "Все ваши данные и способы входа удалены.");
+    showToast("ok", me?.is_anonymous ? "Все ваши данные удалены." : "Аккаунт и все его данные удалены.");
   }
 
   // «Норма не указана» — не отклонение: в фильтр попадают только значения вне нормы
@@ -1260,6 +1272,7 @@ export default function HomePage() {
         {/* TAB 4: лист для врача (вся логика в DoctorTab) */}
         {activeTab === "doctor" && (
           <DoctorTab
+            key={accountId}
             onToast={showToast}
             onGoToProfile={() => goToTab("profile")}
             onGoToRecords={() => goToTab("records")}

@@ -1,8 +1,7 @@
 import React from "react";
 import { APP_NAME } from "@/lib/api";
 
-/** ФИО на листе хранится только в этом браузере (и в #-части ссылки), на сервер не уходит. */
-export const SHEET_NAME_KEY = "web_doctor_sheet_patient_name";
+export { SHEET_NAME_KEY } from "@/lib/auth";
 
 // Statuses the backend treats as out of range (lab_parser.ABNORMAL_STATUSES).
 // "unknown" (no reference range) is deliberately not highlighted.

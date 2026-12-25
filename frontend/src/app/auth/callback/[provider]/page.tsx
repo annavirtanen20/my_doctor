@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { APP_NAME } from "@/lib/api";
-import { Me, PROVIDER_LABEL, authPost, errorText, saveSession } from "@/lib/auth";
+import { Me, PROVIDER_LABEL, authPost, errorText, loginNotice, saveSession } from "@/lib/auth";
 
 /** Сюда Яндекс ID / VK ID / Google возвращают пользователя после входа. */
 export default function OAuthCallbackPage() {
@@ -38,12 +38,7 @@ export default function OAuthCallbackPage() {
     authPost<Me>(`/auth/oauth/${provider}/finish`, { code, state, device_id: deviceId })
       .then((me) => {
         saveSession(me);
-        window.sessionStorage.setItem(
-          "chtosomnoy_login_notice",
-          me.merged_anonymous_data
-            ? "Вы вошли. Данные с этого устройства добавлены в ваш аккаунт."
-            : "Вы вошли. Теперь данные не потеряются при смене телефона."
-        );
+        window.sessionStorage.setItem("chtosomnoy_login_notice", loginNotice(me));
         window.location.replace("/");
       })
       .catch((err) => setError(errorText(err, "Не получилось завершить вход. Попробуйте ещё раз.")));

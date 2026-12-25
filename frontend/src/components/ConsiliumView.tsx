@@ -176,6 +176,9 @@ export function ConsiliumView({
   const [pendingDraft, setPendingDraft] = useState<ConsultDraft | null>(null);
   const [draftReady, setDraftReady] = useState(false);
   const draftAccountRef = useRef<string>("");
+  // Ответ сервера, начатый до входа или выхода, не должен попасть на экран другого аккаунта
+  const accountRef = useRef(accountId);
+  accountRef.current = accountId;
   const topRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
 
@@ -196,7 +199,8 @@ export function ConsiliumView({
 
   async function loadHistory() {
     try {
-      setHistory(await apiFetch<HistoryItem[]>("/consilium/history"));
+      const items = await apiFetch<HistoryItem[]>("/consilium/history");
+      if (accountRef.current === accountId) setHistory(items);
     } catch {
       // список прошлых разборов не мешает новому разбору
     }
@@ -213,6 +217,7 @@ export function ConsiliumView({
     draftAccountRef.current = accountId;
     if (prev && prev !== accountId) {
       resetAll();
+      setHistory([]);
       clearDraft();
       setPendingDraft(null);
       setDraftReady(true);
@@ -225,6 +230,7 @@ export function ConsiliumView({
         // Возврат с листа для врача: сразу показываем тот же разбор
         apiFetch<any>(`/consilium/history/${d!.sessionId}`)
           .then((res) => {
+            if (accountRef.current !== accountId) return;
             setSubject(d!.subject);
             setComplaints(d!.complaints);
             setQuestions(d!.questions);
@@ -318,7 +324,8 @@ export function ConsiliumView({
     setOpeningId(id);
     setErrorMsg(null);
     try {
-      showResult(await apiFetch<any>(`/consilium/history/${id}`), true);
+      const res = await apiFetch<any>(`/consilium/history/${id}`);
+      if (accountRef.current === accountId) showResult(res, true);
     } catch {
       setErrorMsg("Не получилось открыть разбор. Попробуйте ещё раз.");
     } finally {
@@ -381,6 +388,7 @@ export function ConsiliumView({
         method: "POST",
         body: JSON.stringify({ account_id: accountId, complaints, attachments: att.ready, subject }),
       });
+      if (accountRef.current !== accountId) return;
       if (res.red_flag_triggered && res.red_flag) {
         onRedFlag(res.red_flag);
         return;
@@ -397,6 +405,7 @@ export function ConsiliumView({
         setStage("interview");
       }
     } catch {
+      if (accountRef.current !== accountId) return;
       setErrorMsg("Не получилось связаться с сервером. Проверьте интернет и попробуйте ещё раз.");
     } finally {
       setBusy(false);
@@ -417,6 +426,7 @@ export function ConsiliumView({
           subject,
         }),
       });
+      if (accountRef.current !== accountId) return;
       if (res.red_flag_triggered) {
         onRedFlag(res.red_flag || {});
         setStage(Object.keys(finalAnswers).length ? "review" : "input");
@@ -425,6 +435,7 @@ export function ConsiliumView({
       showResult(res, false);
       void loadHistory();
     } catch {
+      if (accountRef.current !== accountId) return;
       setErrorMsg("Разбор не удался. Попробуйте ещё раз через минуту.");
       setStage(Object.keys(finalAnswers).length ? "review" : "input");
     }

@@ -5,6 +5,7 @@ import qrcode from "qrcode-generator";
 import { apiFetch } from "@/lib/api";
 import { CopyIcon, StethoscopeIcon } from "@/components/Icons";
 import { SHEET_NAME_KEY, countAbnormal } from "@/components/DoctorSheet";
+import { SHEET_HIDDEN_KEY as HIDDEN_KEY } from "@/lib/auth";
 import type { CurrentConsult } from "@/components/ConsiliumView";
 
 interface ShareLink {
@@ -119,7 +120,6 @@ function StepTitle({ n, children }: { n: number; children: React.ReactNode }) {
  * Сам лист (/doctor/[token]) — только документ для врача.
  */
 type SheetSection = "complaint" | "answers" | "allergies" | "medications" | "labs";
-const HIDDEN_KEY = "web_doctor_sheet_hidden";
 
 export function DoctorTab({
   onToast,

@@ -3,8 +3,9 @@
 
 - Сессия устройства: случайный токен (Bearer), в базе только SHA-256 от него.
 - Способы входа (Яндекс ID, VK ID, Google, почта, телефон): в базе HMAC-SHA256(AUTH_PEPPER, provider:id).
-- Анонимный пользователь тоже получает сессию; при первом входе его данные остаются с ним,
-  а если такой вход уже был на другом устройстве — анонимные данные переносятся в тот аккаунт.
+- Анонимный пользователь (гость) тоже получает сессию. Первая регистрация: гостевые данные остаются
+  с ним в новом аккаунте. Вход в уже существующий аккаунт: ничего не переносится, это могут быть
+  чужие анализы. Гостевая сессия остаётся живой, и после выхода браузер возвращается к ней.
 """
 
 from __future__ import annotations
@@ -25,12 +26,7 @@ from app.db.models import (
     AuthChallenge,
     AuthIdentity,
     AuthSession,
-    BiomarkerObservation,
-    ConsiliumSession,
-    DoctorShareLink,
-    MedicalDocument,
 )
-from app.services.lab_parser import build_patient_snapshot
 
 PROVIDERS = ("yandex", "vk", "google", "email", "phone")
 OTP_TTL = timedelta(minutes=10)
@@ -178,36 +174,18 @@ def is_anonymous(account: Account) -> bool:
     return not account.auth_identities
 
 
-def _merge_list(a: list | None, b: list | None) -> list:
-    out = list(a or [])
-    for item in b or []:
-        if item not in out:
-            out.append(item)
-    return out
-
-
-def merge_accounts(db: Session, source: Account, target: Account) -> None:
-    """Переносит анкету, анализы, консилиумы и ссылки врача из source в target и удаляет source."""
-    for model in (MedicalDocument, BiomarkerObservation, ConsiliumSession, DoctorShareLink):
-        db.query(model).filter(model.account_id == source.id).update(
-            {model.account_id: target.id}, synchronize_session=False
-        )
-    for field in ("birth_year", "sex", "blood_type", "height_cm", "weight_kg", "emergency_contact_note"):
-        if getattr(target, field) in (None, "") and getattr(source, field) not in (None, ""):
-            setattr(target, field, getattr(source, field))
-    for field in ("chronic_conditions", "allergies", "surgeries", "current_medications", "family_history"):
-        setattr(target, field, _merge_list(getattr(target, field), getattr(source, field)))
-    for field in ("allergies_status", "chronic_status", "medications_status"):
-        if getattr(target, field) is None and getattr(source, field) is not None:
-            setattr(target, field, getattr(source, field))
-    db.flush()
-    db.expire(source)
-    db.delete(source)
-    db.flush()
-    db.expire(target)
-    docs = db.query(MedicalDocument).filter(MedicalDocument.account_id == target.id).all()
-    bios = db.query(BiomarkerObservation).filter(BiomarkerObservation.account_id == target.id).all()
-    target.snapshot_json = build_patient_snapshot(target, bios, docs)
+def has_guest_data(account: Account) -> bool:
+    """Есть ли в гостевом профиле хоть что-то: анализы, разборы, ссылки врачу или ответы анкеты."""
+    if account.documents or account.biomarkers or account.consilium_sessions or account.share_links:
+        return True
+    fields = (
+        "birth_year", "sex", "blood_type", "height_cm", "weight_kg", "emergency_contact_note",
+        "chronic_conditions", "allergies", "surgeries", "current_medications", "family_history",
+    )
+    if any(getattr(account, f) for f in fields):
+        return True
+    statuses = (account.allergies_status, account.chronic_status, account.medications_status)
+    return any(st not in (None, "", "unknown") for st in statuses)
 
 
 @dataclass
@@ -215,7 +193,10 @@ class LoginResult:
     account: Account
     session: IssuedSession
     created_identity: bool
-    merged_anonymous_data: bool
+    # Вошли в существующий аккаунт: гостевая сессия жива, браузер должен её сохранить
+    guest_session_kept: bool
+    # ...и в ней что-то было: человеку надо сказать, что это в медкарту не попало
+    guest_data_left: bool
 
 
 def complete_login(
@@ -229,9 +210,9 @@ def complete_login(
     """
     Общая логика для всех способов входа.
 
-    login: если способ уже привязан — входим в тот аккаунт (анонимные данные текущего
-           устройства переносятся туда); если нет — привязываем к текущему аккаунту
-           (или создаём новый, если сессии нет).
+    login: если способ уже привязан — входим в тот аккаунт, гостевые данные этого устройства
+           остаются в гостевом профиле и в аккаунт не попадают; если нет — это первая
+           регистрация, гостевой профиль становится аккаунтом (или создаём новый, если сессии нет).
     link:  только добавить способ к текущему аккаунту; если способ занят другим — 409.
     """
     if provider not in PROVIDERS:
@@ -242,7 +223,8 @@ def complete_login(
         .first()
     )
     current_account = current.account if current else None
-    merged = False
+    guest_kept = False
+    guest_data_left = False
     created = False
 
     if mode == "link":
@@ -257,8 +239,10 @@ def complete_login(
     if identity:
         target = identity.account
         if current_account is not None and current_account.id != target.id and is_anonymous(current_account):
-            merge_accounts(db, current_account, target)
-            merged = True
+            guest_kept = True
+            guest_data_left = has_guest_data(current_account)
+            # полный срок с этого момента: гость вернётся к данным после выхода
+            current.expires_at = utcnow() + timedelta(days=settings.session_ttl_days)
         identity.last_login_at = utcnow()
         if hint:
             identity.hint = hint
@@ -273,17 +257,20 @@ def complete_login(
         db.add(identity)
         created = True
 
-    if current is not None and mode == "login" and not merged:
+    if current is not None and mode == "login" and not guest_kept:
         # старая сессия больше не нужна: устройство получает новую
-        try:
-            current.revoked = True
-        except Exception:  # сессия могла удалиться вместе с анонимным аккаунтом
-            pass
+        current.revoked = True
 
     issued = issue_session(db, target)
     db.commit()
     db.refresh(target)
-    return LoginResult(account=target, session=issued, created_identity=created, merged_anonymous_data=merged)
+    return LoginResult(
+        account=target,
+        session=issued,
+        created_identity=created,
+        guest_session_kept=guest_kept,
+        guest_data_left=guest_data_left,
+    )
 
 
 # ------------------------------ одноразовые коды ------------------------------
