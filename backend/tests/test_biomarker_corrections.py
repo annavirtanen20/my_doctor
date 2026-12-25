@@ -70,3 +70,29 @@ def test_bad_numbers_are_refused(doc):
     ferritin = lambda b: b["canonical_code"] == "FERRITIN"  # noqa: E731
     assert fix(doc, ferritin, corrected_ref_low=9, corrected_ref_high=5)[0].status_code == 400
     assert fix(doc, ferritin, corrected_value=-1)[0].status_code == 422
+
+
+def test_unverified_result_is_marked_for_doctor_and_ai(doc):
+    headers, data = doc
+
+    def sheet():
+        return client.get("/api/v1/doctor-sheet", headers=headers).json()
+
+    before = sheet()
+    assert before["all_latest_biomarkers"] and all(b["unverified"] for b in before["all_latest_biomarkers"])
+    assert all("не проверено" in b["trend"] for b in before["all_latest_biomarkers"])
+    assert before["abnormal_biomarker_trends"] == []
+
+    _r, bio = fix(doc, lambda b: b["canonical_code"] == "GLUCOSE", corrected_value=180)
+    assert not bio["needs_confirmation"]
+    after = {b["code"]: b for b in sheet()["all_latest_biomarkers"]}
+    assert "unverified" not in after["GLUCOSE"] and "не проверено" not in after["GLUCOSE"]["trend"]
+    assert after["FERRITIN"]["unverified"]
+    assert [b["code"] for b in sheet()["abnormal_biomarker_trends"]] == ["GLUCOSE"]
+
+
+def test_every_ai_role_knows_about_unverified_results():
+    from app.services import consilium
+
+    assert consilium.UNVERIFIED_LABS_RULE in consilium.EXPERT_SYSTEM_PROMPT
+    assert consilium.UNVERIFIED_LABS_RULE in consilium.SYNTHESIZER_SYSTEM_PROMPT

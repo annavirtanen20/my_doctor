@@ -49,7 +49,7 @@ from app.services.attachments import (
 )
 from app.services.clinical_knowledge import filter_meaningful_items
 from app.services.consilium import generate_interview_questions, run_blind_consilium
-from app.services.red_flags import check_red_flags
+from app.services.red_flags import check_consult_red_flags, check_red_flags
 from app.services import speech
 from app.services.document_kind import (
     DOC_TYPES,
@@ -1039,12 +1039,15 @@ def _snapshot_for_subject(account: Account, subject: str) -> dict[str, Any]:
 async def consilium_interview(
     payload: InterviewRequest,
     request: Request,
+    db: Session = Depends(get_db),
     account: Account = Depends(get_current_account),
 ) -> InterviewResponse:
     ensure_owner(payload.account_id, account)
     # Экран скорой не ограничиваем: он не обращается к моделям
     if not check_red_flags(payload.complaints):
         rate_limit.enforce("interview", request, account.id)
+    if payload.subject == "self":
+        account = _refresh_account_snapshot(db, account)
     snapshot = _snapshot_for_subject(account, payload.subject)
     documents, images = await asyncio.to_thread(_split_attachments, payload.attachments)
     res = await generate_interview_questions(
@@ -1062,10 +1065,10 @@ async def consilium_execute(
 ) -> dict[str, Any]:
     ensure_owner(payload.account_id, account)
     # Экран скорой не ограничиваем: при красном флаге модели не вызываются (те же слова, что в run_blind_consilium)
-    answers = "\n".join(str(v).strip() for v in payload.clarifications.values() if str(v).strip())
-    if not check_red_flags(f"{payload.complaints}\n{answers}".strip()):
+    if not check_consult_red_flags(payload.complaints, payload.clarifications):
         rate_limit.enforce("consilium_run", request, account.id)
-    if payload.subject == "self" and not account.snapshot_json:
+    # Пересобираем: в сохранённой раньше сводке нет пометок о непроверенных показателях
+    if payload.subject == "self":
         account = _refresh_account_snapshot(db, account)
 
     snapshot = _snapshot_for_subject(account, payload.subject)

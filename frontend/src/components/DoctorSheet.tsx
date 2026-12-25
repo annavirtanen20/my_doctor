@@ -85,6 +85,7 @@ export function DoctorSheet({
     (a, b) => Number(!DEVIATION[a.status]) - Number(!DEVIATION[b.status])
   );
   const abnormalCount = biomarkers.filter((b) => DEVIATION[b.status]).length;
+  const hasUnverified = biomarkers.some((b) => b.unverified || String(b.trend || "").includes("не проверено"));
   const name = (patientName || "").trim();
   const notes: any[] = data.recent_clinical_notes || [];
   // Разделы, которые пациент решил не включать, и лист для другого человека (только жалобы)
@@ -324,6 +325,13 @@ export function DoctorSheet({
                         </span>
                       )}
                     </div>
+                    {b.unverified && (
+                      <div className="mt-1">
+                        <span className="inline-block whitespace-nowrap rounded border border-amber-700 bg-white px-1.5 py-px text-[11px] font-bold text-amber-900">
+                          Не проверено
+                        </span>
+                      </div>
+                    )}
                     {points.length > 1 && (
                       <div className={`mt-1 text-xs ${dev ? "text-rose-900" : "text-slate-600"}`}>
                         Динамика: {points.map((p) => (p.date ? `${p.date}: ${p.value}` : p.value)).join(" → ")}
@@ -373,6 +381,11 @@ export function DoctorSheet({
                             {dev}
                           </span>
                         )}
+                        {b.unverified && (
+                          <span className="ml-1.5 inline-block whitespace-nowrap rounded border border-amber-700 bg-white px-1.5 py-px text-[11px] font-bold text-amber-900">
+                            Не проверено
+                          </span>
+                        )}
                       </td>
                       <td className="py-1.5">{b.ref_range || "—"}</td>
                       <td className={`py-1.5 ${dev ? "text-rose-900" : "text-slate-600"}`}>
@@ -383,6 +396,12 @@ export function DoctorSheet({
                 })}
               </tbody>
             </table>
+            {hasUnverified && (
+              <p className="mt-2 text-xs font-medium text-amber-900">
+                «Не проверено»: программа не уверена, что верно прочитала цифру, и пациент её ещё не подтвердил. Сверьте с
+                бланком.
+              </p>
+            )}
             {abnormalCount > 0 && (
               <p className="mt-2 text-[11px] text-slate-500">
                 Показатели вне референса выделены и стоят в начале списка: ↑ выше нормы, ↓ ниже нормы, ≠ качественное отклонение.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 from functools import lru_cache
 import json
 import re
@@ -161,7 +162,7 @@ PII_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
     ),
     (
         "oms_policy",
-        re.compile(r"(?:Полис\w*(?:\s*ОМС)?\s*[:№\-]?\s*)?\b\d{16}\b|Полис\w*(?:\s*ОМС)?\s*[:№\-]?\s*(?:\d[\s\-]?){15}\d\b", re.IGNORECASE),
+        re.compile(r"(?:Полис\w*(?:\s*ОМС)?\s*[:№\-]?\s*)?\b\d{16}\b|(?<!\d)\d{4}(?:[ \-]\d{4}){3}(?!\d)|Полис\w*(?:\s*ОМС)?\s*[:№\-]?\s*(?:\d[\s\-]?){15}\d\b", re.IGNORECASE),
         "[ПОЛИС СКРЫТ]",
     ),
     (
@@ -217,6 +218,55 @@ PII_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
 ]
 
 
+# Дата рождения без подписи «Дата рождения»: «Иванова М. П., 14.05.1984 г.р.», «родилась 14.05.1984».
+# Год оставляем, как и в остальных правилах: он нужен для возраста.
+_MONTHS = "января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря"
+_ANY_DATE = (
+    r"(?<!\d)\d{1,2}(?:[ \t]*[./\-][ \t]*\d{1,2}[ \t]*[./\-][ \t]*|[ \t]+(?:" + _MONTHS + r")[ \t]+)((?:19|20)\d{2}|\d{2})(?!\d)"
+)
+_BIRTH_BEFORE_MARK = re.compile(
+    _ANY_DATE + r"[ \t]*,?[ \t]*\(?(?:г(?:од[а]?)?\.?[ \t]*/?[ \t]*р(?:ожд\w*)?(?![а-яё])\.?|рожд\w*)", re.IGNORECASE
+)
+_BIRTH_AFTER_MARK = re.compile(
+    r"(?<![а-яё])((?:родил(?:ся|ась)|рожд[её]н(?:а|ия)?|рожд\.|д/р|г\.?[ \t]*р\.)[ \t]*[:\-–]?[ \t]*)" + _ANY_DATE, re.IGNORECASE
+)
+# Сразу после скрытого ФИО. Там бывает и дата подписи врача, поэтому только давний год
+_BIRTH_AFTER_NAME = re.compile(
+    r"(\[ФИО СКРЫТО\](?:[ \t]*[,;|(][ \t]*|[ \t]+)(?:(?:муж|жен|м|ж)(?![а-яё])\.?[ \t,;|]*)?)" + _ANY_DATE, re.IGNORECASE
+)
+_MIN_AGE_WITHOUT_MARK = 12
+
+
+def _hide_bare_birth_dates(text: str) -> tuple[str, list[str], int | None]:
+    fragments: list[str] = []
+    years: list[int] = []
+
+    def hidden(year: str, date_text: str) -> str:
+        fragments.append(date_text)
+        if len(year) != 4:
+            return "[ДАТА РОЖДЕНИЯ СКРЫТА]"
+        years.append(int(year))
+        return f"Год рождения: {year} [ДЕНЬ И МЕСЯЦ СКРЫТЫ]"
+
+    def after_name(m: re.Match[str]) -> str:
+        year = m.group(2)
+        if len(year) != 4 or int(year) > date.today().year - _MIN_AGE_WITHOUT_MARK:
+            return m.group(0)
+        return m.group(1) + hidden(year, m.group(0)[len(m.group(1)) :])
+
+    text = _BIRTH_BEFORE_MARK.sub(lambda m: hidden(m.group(1), m.group(0)), text)
+    text = _BIRTH_AFTER_MARK.sub(lambda m: m.group(1) + hidden(m.group(2), m.group(0)[len(m.group(1)) :]), text)
+    text = _BIRTH_AFTER_NAME.sub(after_name, text)
+    return text, fragments, years[0] if years else None
+
+
+# Модель иногда закрывает только середину длинного номера: «7700 [ПОЛИС СКРЫТ] 4455»
+_NUMBER_MARK = r"\[(?:ПОЛИС|СНИЛС|ПАСПОРТ|ДОКУМЕНТ|НОМЕР ДОКУМЕНТА|ТЕЛЕФОН) СКРЫТ\]"
+_NUMBER_TAILS = re.compile(
+    r"(?:(?<![\d.,])\d{3,}[ \t\-]*)*(" + _NUMBER_MARK + r")(?:[ \t\-]*(?:" + _NUMBER_MARK + r"|\d{3,}(?![\d.,]*\d|[ \t]*[а-яёa-z/%])))*", re.IGNORECASE
+)
+
+
 def scrub_text_pii(raw_text: str) -> ScrubResult:
     """
     Удаляет прямые персональные данные (ФИО, телефон, email, паспорт, СНИЛС, полис, адрес, заказ)
@@ -257,6 +307,15 @@ def scrub_text_pii(raw_text: str) -> ScrubResult:
             total_count += count
             if pii_type not in types_seen:
                 types_seen.append(pii_type)
+
+    text, birth_fragments, bare_year = _hide_bare_birth_dates(text)
+    if birth_fragments:
+        total_count += len(birth_fragments)
+        matched_spans.extend(birth_fragments)
+        birth_year = birth_year or bare_year
+        if "birth_date" not in types_seen:
+            types_seen.append("birth_date")
+    text = _NUMBER_TAILS.sub(r"\1", text)
 
     return ScrubResult(
         scrubbed_text=text,

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import re
 from typing import Any
 
@@ -13,6 +13,10 @@ class RedFlagRule:
     patterns: tuple[re.Pattern[str], ...]
     immediate_message: str
     strictly_do_not: tuple[str, ...]
+    # Если такое есть в той же части фразы, это другое: «судороги в икрах», «нос не дышит»
+    unless: re.Pattern[str] | None = field(default=None)
+    # «В детстве были судороги», «год назад терял сознание» — это прошлое, а не вызов скорой
+    skip_past: bool = False
 
 
 # Общие безопасные действия, пока едет скорая (без лекарств).
@@ -24,19 +28,73 @@ WHILE_WAITING_FOR_AMBULANCE: tuple[str, ...] = (
 )
 
 
+def _rx(pattern: str) -> re.Pattern[str]:
+    return re.compile(pattern, re.IGNORECASE)
+
+
+# Люди пишут глаголами: «болит», «давит», «жжёт», а не только «боль» и «давящая»
+_HURTS = (
+    r"(?:\bбол(?:ит|ел[ао]?|ь|и|ью|ями)\b|\bбольно\b|\b(?:с|при)?дав(?:ит|ило|ливает|ливало)\b|\bдавящ\w*|"
+    r"\bсжима\w*|\bсжал\w*|\bсдавил\w*|\bжжет\b|\bжгло\b|\bжжени\w*|\bжгуч\w*|\bпечет\b|\bпекло\b|\bтяжест\w*|\bраспира\w*)"
+)
+_CHEST = r"(?:за\s*грудин\w*|в\s*груд(?:и\b|ь\b|ине\b|ной\s*клетк\w*)|в\s*област\w*\s*(?:сердц|груд)\w*|\bсердц[еаеу]\b)"
+_OTHER_ORGAN = r"(?:горл|голов|живот|спин|\bух[оиа]\b|зуб|колен|поясниц|\bше[яиюе]\b|\bног|мышц)"
+# Между «болит» и «в груди» не должно быть другого органа, отрицания или конца фразы
+_SAME_PHRASE = r"(?:(?!" + _OTHER_ORGAN + r"|\bне\b|\bнет\b|\bбез\b)[^.;,!?])"
+_NO_NEGATION = r"(?:(?!\bбез\b|\bнет\b|\bне\s+было\b|\bанализ|\bсда[лвюе]).)"
+
+
 RED_FLAG_RULES: tuple[RedFlagRule, ...] = (
+    RedFlagRule(
+        code="UNCONSCIOUS_SEIZURE",
+        title="Потеря сознания, судороги или остановка дыхания",
+        emergency_phone="103 или 112",
+        patterns=(
+            _rx(
+                r"(?:поте(?:рял|рила|ря)\w*\s*сознани\w*|без\s*сознания|не\s*приход\w+\s*в\s*(?:себя|сознание)|"
+                r"упал\w*\s*в\s*обморок|не\s*мо\w+\s*(?:раз|до)будить\w*|"
+                r"\bне\s*реагиру\w+\b(?:\s*на\s*(?:голос|боль|речь|нас|меня|слова|свет|прикосновени\w*)|(?!\s*на\b)))"
+            ),
+            _rx(r"\bне\s*дыш(?:ит|ат)\b|\b(?:перестал\w*|прекратил\w*)\s*дышать|остановк\w*\s*дыхани"),
+            _rx(
+                r"(?:\bсудорог\w*\b|\bсудорожн\w*\s*(?:приступ|припад)\w*|эпилептическ\w*\s*(?:приступ|припад)\w*|"
+                r"приступ\w*\s*эпилепси\w*|пена\s*изо\s*рта|изо\s*рта\s*(?:идет\s*|пошла\s*)?пена|бьется\s*в\s*(?:судорог|конвульси)\w*)"
+            ),
+        ),
+        unless=_rx(
+            r"^(?!.*(?:ребен|малыш|младен|груднич|\bсын|\bдоч|вс[ея](?:го|м|х)?\s*тел|сознан)).*"
+            r"(?:\bног|\bикр|стоп[аеуы]|пальц|мышц|бедр|голен|по\s*ночам|ноч(?:ью|ны)|\bнос(?!ил))"
+        ),
+        skip_past=True,
+        immediate_message=(
+            "Немедленно вызовите скорую помощь (103 или 112). Скажите диспетчеру, дышит ли человек: "
+            "если не дышит, диспетчер подскажет, что делать до приезда бригады. Если дышит, поверните его на бок."
+        ),
+        strictly_do_not=(
+            "Не кладите ничего в рот и не пытайтесь разжать зубы во время судорог.",
+            "Не удерживайте человека силой: уберите от него твёрдые и острые предметы.",
+            "Не давайте воду, еду и таблетки, пока человек полностью не пришёл в себя.",
+            "Не оставляйте его одного до приезда скорой.",
+        ),
+    ),
     RedFlagRule(
         code="ACS_CHEST_PAIN",
         title="Подозрение на острое сердечно-сосудистое состояние",
         emergency_phone="103 или 112",
         patterns=(
             re.compile(
-                r"(?:давящ|сжимающ|жгуч|печет|боль|тяжесть).{0,45}(?:за\s*грудин|в\s*груд|в\s*област\w*\s*сердц)",
+                r"(?:давящ|сжимающ|жгуч|печет|боль|тяжесть)(?:(?!\bне\s+(?:в|за)\b).){0,45}(?:за\s*грудин|в\s*груд(?!н\w+\s*отдел)|в\s*област\w*\s*сердц)",
                 re.IGNORECASE,
             ),
             re.compile(
                 r"(?:боль\s*в\s*груди|за\s*грудиной).{0,65}(?:лев\w+\s*рук|челюст|лопатк|холодн\w+\s*пот|одышк|нехватк\w+\s*воздух)",
                 re.IGNORECASE,
+            ),
+            _rx(_HURTS + _SAME_PHRASE + r"{0,45}?" + _CHEST + r"(?!\s*отдел)"),
+            _rx(_CHEST + _SAME_PHRASE + r"{0,25}?" + _HURTS + r"(?!\s*(?:\w+\s+)?" + _OTHER_ORGAN + r")"),
+            _rx(
+                r"(?:(?:болит|давит|сдавил\w*|сжимает)\s*грудь|грудь\s*(?:\w+\s+)?(?:болит|сдавил\w*|давит)).{0,65}"
+                r"(?:лев\w+\s*рук|немеет\s*(?:\w+\s+)?рук|челюст|лопатк|холодн\w+\s*пот|одышк|воздух|тяжело\s*дыш)"
             ),
         ),
         immediate_message=(
@@ -59,6 +117,14 @@ RED_FLAG_RULES: tuple[RedFlagRule, ...] = (
                 r"отнял\w*\s*(?:рук|ног|речь)|наруши\w*\s*речь|каша\s*во\s*рту|"
                 r"внезапн\w+\s*(?:слабость|онемени)\w*.{0,35}(?:одной\s*сторон|лев\w+\s*рук|прав\w+\s*рук))",
                 re.IGNORECASE,
+            ),
+            _rx(
+                r"(?:лицо\s*(?:\w+\s+)?(?:перекосил\w*|перекошен\w*)|перекошен\w*\s*(?:лиц\w*|рот)|(?:рот|улыбк\w*)\s*перекосил\w*|"
+                r"(?:онемел\w*|немеет|онемени\w*|парализова\w*|отнял\w*|отказал\w*|слабость)[^.;!?]{0,50}(?:половин\w*\s*(?:лиц|тел)|одн\w+\s*сторон|(?:лев|прав)\w+\s*(?:сторон|половин))|"
+                r"(?:половин\w*\s*(?:лица|тела)|(?:лев|прав)\w+\s*(?:сторон|половин)\w*(?:\s*(?:лица|тела))?)\s*(?:\w+\s+)?(?:онемел\w*|немеет|парализова\w*|отнял\w*)|"
+                r"(?:внезапн\w*|вдруг|резко)\s*(?:онемел\w*|отнял\w*|ослабел\w*)\s*(?:лев\w+|прав\w+)\s*(?:рук|ног)|"
+                r"реч\w*\s*(?:(?:стал\w*|вдруг|резко)\s*)*(?:невнятн|нечленораздельн|бессвязн|пропал|нарушил|смазан)\w*|"
+                r"(?:невнятн|нечленораздельн|бессвязн)\w*\s*речь|(?:плохо|невнятно|странно)\s*(?:стал\w*\s*)?говорит\b|\bне\s*может\s*(?:говорить|выговорить|произнести)|язык\s*заплета\w*)"
             ),
         ),
         immediate_message=(
@@ -84,6 +150,10 @@ RED_FLAG_RULES: tuple[RedFlagRule, ...] = (
                 r"(?:доскообразн\w+\s*живот|тверд\w+\s*как\s*доск\w*\s*живот|боль\s*в\s*животе.{0,40}потер\w*\s*сознани)",
                 re.IGNORECASE,
             ),
+            _rx(
+                r"(?:живот\w*\s*(?:\w+\s+){0,2}как\s*доск|"
+                r"(?:нестерпимо|невыносимо)\s*болит\s*(?:\w+\s+)?живот|живот\w*\s*(?:нестерпимо|невыносимо)\s*болит)"
+            ),
         ),
         immediate_message=(
             "Резкая острая боль в животе требует экстренного осмотра хирурга. Вызовите скорую помощь (103 или 112)."
@@ -100,11 +170,17 @@ RED_FLAG_RULES: tuple[RedFlagRule, ...] = (
         emergency_phone="103 или 112",
         patterns=(
             re.compile(
-                r"(?:рвот\w*.{0,25}(?:кров|кофейн\w+\s*гущ)|(?:черн\w+\s*)?дегтеобразн\w+\s*(?:стул|кал)|мелена|"
+                r"(?:рвот\w*" + _NO_NEGATION + r"{0,25}(?:кров|кофейн\w+\s*гущ)|(?:черн\w+\s*)?дегтеобразн\w+\s*(?:стул|кал)|мелена|"
                 r"черн\w*\s*(?:как\s*деготь\s*)?(?:стул|кал)|(?:стул|кал)\w*\s*(?:стал\w*\s*)?черн\w*|"
                 r"кров\w*\s*в\s*(?:стул|кал)\w*.{0,40}(?:черн|слабост|головокружен|обморок|много|обильн)|"
                 r"каш\w+\s*с\s*кровью|кровохаркань|неукротим\w+\s*кровотечени)",
                 re.IGNORECASE,
+            ),
+            _rx(
+                r"(?:\b(?:вы)?рв(?:ет|ало|ал|ала)\b[^.;,!?]{0,20}кров|(?:каш|харк|откашл)\w*\s*кровью|"
+                r"(?:сильн|обильн|массивн)\w*\s*(?:\w+\s+)?кровотечени|кровотечени\w*\s*не\s*(?:останавлива|прекраща)|"
+                r"кровь\s*(?:\w+\s+){0,3}?(?:не\s*останавлива|хлещет|хлынул|фонтан)|\bне\s*мо\w+\s*остановить\s*кров|много\s*крови\b|кров\w*\s*в\s*(?:рвот|мокрот)|кровь\s*(?:\w+\s+)?изо?\s*рта|"
+                r"беремен\w*[^.;!?]{0,60}(?:кровотечени|кровит|(?:идет|пошла)\s*кровь))"
             ),
         ),
         immediate_message=(
@@ -121,11 +197,12 @@ RED_FLAG_RULES: tuple[RedFlagRule, ...] = (
         emergency_phone="103 или 112",
         patterns=(
             re.compile(
-                r"(?:задыха\w*|не\s*мо\w+\s*(?:вдохнуть|дышать|отдышаться|продышаться)|нечем\s*дышать|"
+                r"(?:задыха\w*|(?<!носом )не\s*мо\w+\s*(?:вдохнуть|вздохнуть|дышать|отдышаться|продышаться)(?!\s*(?:\w+\s+)?нос)|нечем\s*дышать|"
                 r"(?:трудно|тяжело|тяжко)\s*дышать(?!\s*носом)|не\s*хватает\s*воздуха|хвата\w*\s*ртом\s*воздух|"
                 r"отека\w*\s*(?:горл|язык|гортан|губ\w*\s*и\s*дыш)|син\w*\s*губ|губы\s*син\w*|удушье)",
                 re.IGNORECASE,
             ),
+            _rx(r"(?:\bотек(?!а)\w*\s*(?:\w+\s+)?(?:горл|язык|гортан)|(?:горло|язык|гортань)\s*(?:\w+\s+)?отек|посинел\w*\s*(?:губ|лиц)|затрудн\w*\s*дыхани\w*(?!\s*(?:через\s*)?нос)|нехватк\w*\s*воздуха|(?:губы|лицо)\s*посинел)"),
         ),
         immediate_message=(
             "Острое нарушение дыхания / отёк дыхательных путей угрожает жизни. Срочно вызывайте скорую помощь (103 или 112)."
@@ -178,12 +255,36 @@ RED_FLAG_RULES: tuple[RedFlagRule, ...] = (
         ),
     ),
     RedFlagRule(
+        code="POISONING",
+        title="Возможное отравление или передозировка",
+        emergency_phone="103 или 112",
+        patterns=(
+            _rx(
+                r"(?:(?:выпил|принял|съел|проглотил)\w*\s*(?:\w+\s+){0,3}?(?:много|горсть|пачк\w*|упаковк\w*|блистер\w*|все)\s*(?:\w+\s+){0,2}?(?:таблет|лекарств|капсул|снотворн)|"
+                r"наглотал\w*\s*(?:таблет|лекарств|снотворн)|передозировк\w*\s*(?:лекарств|таблет|наркотик|снотворн|парацетамол)|"
+                r"(?:проглотил|выпил|съел)\w*\s*(?:\w+\s+){0,2}?(?:батарейк|отбеливател|антифриз|растворител|уксусн\w*\s*(?:кислот|эссенци))|"
+                r"отравил\w*\s*(?:угарн|газом|таблет|лекарств)|угарн\w*\s*газ|\bугорел)"
+            ),
+        ),
+        immediate_message=(
+            "При отравлении счёт идёт на минуты, даже если сейчас самочувствие нормальное. "
+            "Немедленно вызовите скорую помощь (103 или 112) и скажите, что, сколько и когда было принято."
+        ),
+        strictly_do_not=(
+            "Не вызывайте рвоту и ничего не давайте пить, пока это не разрешит диспетчер скорой.",
+            "Не выбрасывайте упаковку: покажите её бригаде.",
+            "Не ждите, пока станет плохо, и не оставляйте человека одного.",
+        ),
+    ),
+    RedFlagRule(
         code="ACUTE_SELF_HARM_CRISIS",
         title="Острый психологический кризис",
         emergency_phone="112 или 8-800-2000-122 / +7 (495) 989-50-50 (экстренная психологическая помощь МЧС)",
         patterns=(
             re.compile(
-                r"(?:хочу\s*(?:умереть|покончить\s*с\s*собой|суицид)|не\s*хочу\s*жить|выпить\s*все\s*таблетки)",
+                r"(?:(?:хочу|хочется)\s*(?:умереть|суицид)|покончить\s*с\s*(?:собой|жизнью)|\bне\s*хо(?:чу|чется)\s*(?:больше\s*)?жить|"
+                r"(?:дума\w*|мысл\w*)\s*(?:\w+\s+)?о\s*(?:самоубийств|суицид|смерти)|суицидальн\w*\s*мысл|убить\s*себя|"
+                r"(?:порез|перереза|вскры)\w*\s*(?:себе\s*)?вены|причинить\s*себе\s*(?:вред|боль)|выпить\s*все\s*таблетки)",
                 re.IGNORECASE,
             ),
         ),
@@ -198,14 +299,54 @@ RED_FLAG_RULES: tuple[RedFlagRule, ...] = (
 )
 
 
+# «Чуть не потерял сознание» — не отрицание
 NEGATION_BEFORE_PATTERN = re.compile(
-    r"(?:\bнет\b|\bне\s+было\b|\bне\s+наблюда\w*|\bотсутству\w*|\bбез\b)\s*$",
+    r"(?:\bнет\b(?:\s+ни)?|(?<!чуть )(?<!едва )\bне\b|\bни\b|\bне\s+было\b|\bне\s+наблюда\w*|\bотсутству\w*|\bбез\b)\s*$",
     re.IGNORECASE,
 )
+# Шаблон может кончиться посреди слова («кров|и нет»). «Нет сил», «нет сознания» — не отрицание симптома
 NEGATION_AFTER_PATTERN = re.compile(
-    r"^\s*(?:[-–—:,]?\s*)?(?:\bнет\b|\bотсутству\w*|\bне\s+было\b|\bне\s+беспоко\w*)",
+    r"^\w*\s*(?:[-–—:]\s*)?(?:\bнет\b(?!\s*(?:сил|мочи|сознани|пульс|дыхани|воздух|спасени))|\bотсутству\w*|\bне\s+было\b|\bне\s+беспоко\w*)",
     re.IGNORECASE,
 )
+_PAST = r"(?:в\s+детстве|в\s+прошлом\s+году|(?:\d+|год|несколько)\s*(?:лет|года|год)?\s*(?:тому\s+)?назад)"
+PAST_BEFORE_PATTERN = re.compile(_PAST + r"[^.,;!?]{0,40}$", re.IGNORECASE)
+PAST_AFTER_PATTERN = re.compile(r"^[^.,;!?]{0,40}" + _PAST, re.IGNORECASE)
+
+
+def _clause(text: str, start: int, end: int) -> str:
+    """Часть фразы вокруг совпадения: от знака препинания до знака препинания."""
+    left = max(text.rfind(ch, 0, start) for ch in ".,;!?") + 1
+    ends = [i for i in (text.find(ch, end) for ch in ".,;!?") if i >= 0]
+    return text[left : min(ends) if ends else len(text)]
+
+
+def _is_real(rule: RedFlagRule, text: str, match: re.Match[str]) -> bool:
+    before, after = text[: match.start()], text[match.end() :]
+    if NEGATION_BEFORE_PATTERN.search(before[-25:]) or NEGATION_AFTER_PATTERN.search(after[:35]):
+        return False
+    if rule.skip_past and (PAST_BEFORE_PATTERN.search(before) or PAST_AFTER_PATTERN.search(after)):
+        return False
+    return not (rule.unless and rule.unless.search(_clause(text, match.start(), match.end())))
+
+
+def _payload(rule: RedFlagRule) -> dict[str, Any]:
+    return {
+        "code": rule.code,
+        "title": rule.title,
+        "urgency_level": "emergency_103",
+        "emergency_phone": rule.emergency_phone,
+        "immediate_message": rule.immediate_message,
+        "strictly_do_not": list(rule.strictly_do_not),
+        "while_waiting": list(WHILE_WAITING_FOR_AMBULANCE),
+    }
+
+
+def _normalize(text: str) -> str:
+    # Каждый ответ — отдельная фраза: «нет» на один вопрос не отменяет «давит за грудиной» в следующем
+    joined = re.sub(r"\s*\n+\s*", " ; ", text.strip())
+    # Шаблоны написаны через «е»: «чёрный стул» и «черный стул» должны срабатывать одинаково
+    return re.sub(r"\s+", " ", joined).replace("ё", "е").replace("Ё", "Е")
 
 
 def check_red_flags(text: str) -> dict[str, Any] | None:
@@ -214,24 +355,74 @@ def check_red_flags(text: str) -> dict[str, Any] | None:
     При срабатывании блокирует ожидание LLM и мгновенно возвращает протокол экстренного вызова.
     Учитывает русскоязычные отрицания («боли в груди нет», «без одышки»).
     """
-    # Шаблоны написаны через «е»: «чёрный стул» и «черный стул» должны срабатывать одинаково
-    normalized = re.sub(r"\s+", " ", text.strip()).replace("ё", "е").replace("Ё", "Е")
+    normalized = _normalize(text)
     for rule in RED_FLAG_RULES:
         for pat in rule.patterns:
-            match = pat.search(normalized)
-            if not match:
-                continue
-            prefix = normalized[max(0, match.start() - 25) : match.start()]
-            suffix = normalized[match.end() : match.end() + 25]
-            if NEGATION_BEFORE_PATTERN.search(prefix) or NEGATION_AFTER_PATTERN.search(suffix):
-                continue
-            return {
-                "code": rule.code,
-                "title": rule.title,
-                "urgency_level": "emergency_103",
-                "emergency_phone": rule.emergency_phone,
-                "immediate_message": rule.immediate_message,
-                "strictly_do_not": list(rule.strictly_do_not),
-                "while_waiting": list(WHILE_WAITING_FOR_AMBULANCE),
-            }
+            for match in pat.finditer(normalized):
+                if _is_real(rule, normalized, match):
+                    return _payload(rule)
     return None
+
+
+# === Ответ «да» на опасный вопрос ===
+# Слова вопроса сами по себе ничего не значат: их написала программа. Но «да» на «Есть ли боль в груди?» —
+# это слова пациента, и опасный признак тогда берём из вопроса.
+_YES = _rx(r"^\W*(?:да|ага|угу|есть|конечно|бывает|иногда|немного|постоянно|часто|имеется|присутствует)\b|^\s*\+")
+_YES_BUT_NO = _rx(
+    r"^\W*(?:да|есть|ага)?\W*(?:(?:вроде|наверное|кажется|вообще|уже)\W*)*"
+    r"(?:нет\b|не\s+(?:был|знаю|уверен|помню|понимаю|наблюда|беспоко|замеч))"
+)
+# «Были ли раньше судороги?», «Был ли инсульт у родственников?» — не про то, что происходит сейчас
+_NOT_ABOUT_NOW = _rx(
+    r"(?:был[аио]?|бывал\w*|случал\w*|терял\w*)\s+ли\b.*\b(?:раньше|ранее|прежде|когда-либо|когда-нибудь|в\s+прошлом|в\s+детстве)\b|"
+    r"родственник|родител|в\s+семье|наследствен"
+)
+# В вопросах признак называют существительным. В жалобе эти слова сами по себе скорую не означают
+_QUESTION_ONLY: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("STROKE_FAST", _rx(r"нарушени\w*\s*речи|асимметри\w*\s*лица|перекос\w*\s*лица")),
+    ("UNCONSCIOUS_SEIZURE", _rx(r"\bобморок")),
+)
+
+
+def _dangerous_parts(text: str) -> list[tuple[RedFlagRule, str]]:
+    found = [
+        (rule, m.group(0))
+        for rule in RED_FLAG_RULES
+        for pat in rule.patterns
+        for m in pat.finditer(text)
+        if _is_real(rule, text, m)
+    ]
+    for code, pat in _QUESTION_ONLY:
+        rule = next(r for r in RED_FLAG_RULES if r.code == code)
+        found += [(rule, m.group(0)) for m in pat.finditer(text) if _is_real(rule, text, m)]
+    return found
+
+
+def _stems(text: str) -> set[str]:
+    common = {"есть", "было", "были", "была", "быва", "имее", "чувс", "заме", "появ", "когд", "сейч"}
+    return {w[:4] for w in re.findall(r"[а-я]{4,}", text.lower())} - common
+
+
+def _check_yes(question: str, answer: str) -> dict[str, Any] | None:
+    q, a = _normalize(question), _normalize(answer)
+    if not _YES.search(a) or _YES_BUT_NO.search(a) or _NOT_ABOUT_NOW.search(q) or re.search(_PAST, a, re.IGNORECASE):
+        return None
+    # «Да, кашель, а боли в груди нет»: опасное названо и отвергнуто
+    if any(pat.search(a) for rule in RED_FLAG_RULES for pat in rule.patterns):
+        return None
+    chosen = _stems(a) & _stems(q)
+    for rule, part in _dangerous_parts(q):
+        # «Есть кашель, одышка или боль в груди?» — «да, кашель»: человек выбрал неопасное.
+        # Просто «да» на такой вопрос считаем опасным: лучше показать экран зря, чем пропустить.
+        if not chosen or chosen & _stems(part):
+            return _payload(rule)
+    return None
+
+
+def check_consult_red_flags(complaints: str, clarifications: dict[str, str]) -> dict[str, Any] | None:
+    """Жалоба, ответы пациента и «да» на опасные вопросы."""
+    answers = {str(q): str(a).strip() for q, a in clarifications.items() if str(a).strip()}
+    direct = check_red_flags("\n".join([complaints, *answers.values()]))
+    if direct is not None:
+        return direct
+    return next((rf for q, a in answers.items() if (rf := _check_yes(q, a)) is not None), None)

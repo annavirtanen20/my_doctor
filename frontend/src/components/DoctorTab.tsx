@@ -247,6 +247,7 @@ export function DoctorTab({
 
   const pf = sheet?.patient_facts || {};
   const { total, abnormal } = countAbnormal(sheet);
+  const unverified = (sheet?.all_latest_biomarkers || []).filter((b: any) => b.unverified).length;
   const allergies = pf.allergies?.length || 0;
   const meds = pf.current_medications?.length || 0;
   const studies = sheet?.recent_clinical_notes?.length || 0;
@@ -334,6 +335,14 @@ export function DoctorTab({
             Анализов пока нет.{" "}
             <button type="button" onClick={onGoToRecords} className="font-semibold text-teal-800 underline">
               Загрузить бланк
+            </button>
+          </p>
+        )}
+        {unverified > 0 && !hidden.includes("labs") && (
+          <p className="text-sm text-amber-950 bg-amber-50 border border-amber-200 rounded-xl p-3">
+            Не проверено показателей: {unverified}. Врач увидит их с пометкой «Не проверено».{" "}
+            <button type="button" onClick={onGoToRecords} className="font-semibold text-teal-800 underline">
+              Сверить с бланком
             </button>
           </p>
         )}

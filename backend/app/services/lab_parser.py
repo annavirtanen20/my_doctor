@@ -791,6 +791,16 @@ def _num_str(val: float | None, unit: str = "") -> str:
     return f"{shown:g}" if shown is not None else ""
 
 
+def _unverified(item: Any) -> bool:
+    """Показатель, который ждёт «Верно» или «Исправить» от пациента."""
+    return bool(getattr(item, "needs_confirmation", False))
+
+
+def _trend_point(item: Any, unit: str = "") -> str:
+    value = getattr(item, "value_text", None) or _num_str(item.normalized_value, unit)
+    return f"{value}{', не проверено' if _unverified(item) else ''} ({item.observed_date})"
+
+
 def build_patient_snapshot(account: Any, biomarkers: list[Any], documents: list[Any]) -> dict[str, Any]:
     """
     Формирует сжатый клинический срез пациента (Patient State Snapshot < 1500 токенов),
@@ -817,17 +827,16 @@ def build_patient_snapshot(account: Any, biomarkers: list[Any], documents: list[
                 "unit": "",
                 "status": latest.status_flag,
                 "ref_range": None,
-                "trend": " -> ".join(
-                    f"{getattr(item, 'value_text', None) or _num_str(item.normalized_value)} ({item.observed_date})"
-                    for item in series[-4:]
-                ),
+                "trend": " -> ".join(_trend_point(item) for item in series[-4:]),
             }
+            if _unverified(latest):
+                entry["unverified"] = True
             latest_biomarkers.append(entry)
-            if latest.status_flag in ABNORMAL_STATUSES:
+            if latest.status_flag in ABNORMAL_STATUSES and not _unverified(latest):
                 abnormal_trends.append(entry)
             continue
         unit = latest.normalized_unit
-        history_str = " -> ".join(f"{_num_str(item.normalized_value, unit)} ({item.observed_date})" for item in series[-4:])
+        history_str = " -> ".join(_trend_point(item, unit) for item in series[-4:])
         # Норма: из самого бланка, иначе из последнего бланка того же показателя, где она есть
         with_ref = [x for x in series if x.ref_low is not None or x.ref_high is not None]
         ref_src = latest if (latest.ref_low is not None or latest.ref_high is not None) else (
@@ -855,8 +864,11 @@ def build_patient_snapshot(account: Any, biomarkers: list[Any], documents: list[
             ),
             "trend": history_str,
         }
+        # Программа не уверена в цифре: врач и ИИ должны это видеть, а в отклонения она не попадает
+        if _unverified(latest):
+            entry["unverified"] = True
         latest_biomarkers.append(entry)
-        if status in ABNORMAL_STATUSES:
+        if status in ABNORMAL_STATUSES and not _unverified(latest):
             abnormal_trends.append(entry)
 
     # МРТ, УЗИ, выписки (и бланки без показателей): самые свежие по дате исследования.
