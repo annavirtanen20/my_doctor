@@ -11,6 +11,7 @@ import {
 } from "@/components/Icons";
 import type { RedFlagInfo } from "@/components/EmergencyScreen";
 import { AttachmentBar, useComplaintAttachments } from "@/components/AttachmentPicker";
+import { AnswerField } from "@/components/AnswerField";
 import { VoiceInputButton } from "@/components/VoiceInput";
 import { ConsiliumHistory, formatHistoryDate, type HistoryItem } from "@/components/ConsiliumHistory";
 import { clearDraft, draftHasContent, loadDraft, saveDraft, type ConsultDraft } from "@/lib/consultDraft";
@@ -34,7 +35,7 @@ interface Props {
   onCurrentResultChange?: (c: CurrentConsult | null) => void;
 }
 
-type Stage = "input" | "interview" | "loading" | "result";
+type Stage = "input" | "interview" | "review" | "loading" | "result";
 type Subject = "self" | "other";
 
 const SYMPTOM_CHIPS = [
@@ -144,6 +145,9 @@ export function ConsiliumView({
   const [questions, setQuestions] = useState<string[]>([]);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [qIndex, setQIndex] = useState(0);
+  // Вопрос открыт кнопкой «Изменить» с экрана «Ваши ответы»: после ответа возвращаемся туда
+  const [editingAnswer, setEditingAnswer] = useState(false);
+  const [voiceBusy, setVoiceBusy] = useState(false);
   const [result, setResult] = useState<any | null>(null);
   const [busy, setBusy] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -245,7 +249,7 @@ export function ConsiliumView({
     setAnswers(d.answers);
     setQIndex(Math.min(d.qIndex, Math.max(0, d.questions.length - 1)));
     att.restore(d.attachments);
-    setStage(d.stage === "interview" && d.questions.length ? "interview" : "input");
+    setStage((d.stage === "interview" || d.stage === "review") && d.questions.length ? d.stage : "input");
   }
 
   function discardDraft() {
@@ -262,7 +266,7 @@ export function ConsiliumView({
       savedAt: Date.now(),
       complaints,
       subject,
-      stage: stage === "loading" ? (questions.length ? "interview" : "input") : stage,
+      stage: stage === "loading" ? (questions.length ? "review" : "input") : stage,
       questions,
       answers,
       qIndex: stage === "loading" ? Math.max(0, questions.length - 1) : qIndex,
@@ -383,6 +387,7 @@ export function ConsiliumView({
       setQuestions(res.questions);
       setAnswers(init);
       setQIndex(0);
+      setEditingAnswer(false);
       if (res.questions.length === 0) {
         await runConsilium(init);
       } else {
@@ -411,14 +416,14 @@ export function ConsiliumView({
       });
       if (res.red_flag_triggered) {
         onRedFlag(res.red_flag || {});
-        setStage("interview");
+        setStage(Object.keys(finalAnswers).length ? "review" : "input");
         return;
       }
       showResult(res, false);
       void loadHistory();
     } catch {
       setErrorMsg("Разбор не удался. Попробуйте ещё раз через минуту.");
-      setStage(questions.length ? "interview" : "input");
+      setStage(Object.keys(finalAnswers).length ? "review" : "input");
     }
   }
 
@@ -426,15 +431,29 @@ export function ConsiliumView({
     const q = questions[qIndex];
     const next = { ...answers, [q]: answerValue ?? answers[q] ?? "" };
     setAnswers(next);
-    if (qIndex + 1 < questions.length) {
+    if (!editingAnswer && qIndex + 1 < questions.length) {
       setQIndex(qIndex + 1);
     } else {
-      void runConsilium(next);
+      openReview();
     }
   }
 
+  function openReview() {
+    setEditingAnswer(false);
+    setErrorMsg(null);
+    setStage("review");
+  }
+
+  function editAnswer(index: number) {
+    setQIndex(index);
+    setEditingAnswer(true);
+    setErrorMsg(null);
+    setStage("interview");
+  }
+
   function goBack() {
-    if (stage === "interview" && qIndex > 0) setQIndex(qIndex - 1);
+    if (stage === "interview" && editingAnswer) openReview();
+    else if (stage === "interview" && qIndex > 0) setQIndex(qIndex - 1);
     else setStage("input");
   }
 
@@ -445,6 +464,7 @@ export function ConsiliumView({
     setQuestions([]);
     setAnswers({});
     setQIndex(0);
+    setEditingAnswer(false);
     setResult(null);
     setViewingPast(false);
     setSubject("self");
@@ -543,6 +563,9 @@ export function ConsiliumView({
                     Остановились на вопросе {Math.min(pendingDraft.qIndex + 1, pendingDraft.questions.length)} из{" "}
                     {pendingDraft.questions.length}
                   </p>
+                )}
+                {pendingDraft.stage === "review" && (
+                  <p className="text-sm text-slate-600 mt-0.5">Вы ответили на вопросы, осталось проверить ответы</p>
                 )}
               </div>
               <div className="flex flex-wrap gap-2">
@@ -736,7 +759,7 @@ export function ConsiliumView({
               className="min-h-[44px] -ml-2 px-2 inline-flex items-center gap-1 text-base font-semibold text-teal-700 hover:text-teal-900"
             >
               <ChevronLeftIcon className="w-5 h-5" />
-              Назад
+              {editingAnswer ? "К ответам" : "Назад"}
             </button>
             <span className="text-sm font-semibold text-slate-600">
               Вопрос {qIndex + 1} из {questions.length}
@@ -765,8 +788,9 @@ export function ConsiliumView({
               <button
                 key={a}
                 type="button"
+                disabled={voiceBusy}
                 onClick={() => goNext(a)}
-                className={`min-h-[56px] rounded-2xl border-2 text-lg font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${
+                className={`min-h-[56px] rounded-2xl border-2 text-lg font-semibold disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${
                   answers[q] === a
                     ? "border-teal-700 bg-teal-50 text-teal-900"
                     : "border-slate-300 bg-white text-slate-900 hover:border-teal-600"
@@ -780,35 +804,109 @@ export function ConsiliumView({
             <label htmlFor="answer" className="block text-sm font-semibold text-slate-700 mb-1.5">
               {quick.length === 3 ? "Или ответьте своими словами" : "Ваш ответ"}
             </label>
-            <input
+            {/* key: у каждого вопроса своё поле, незаконченная запись не попадёт в чужой ответ */}
+            <AnswerField
+              key={qIndex}
               id="answer"
-              type="text"
-              value={QUICK_ANSWERS.includes(answers[q] || "") ? "" : answers[q] || ""}
-              onChange={(e) => setAnswers((prev) => ({ ...prev, [q]: e.target.value }))}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") goNext();
-              }}
+              value={answers[q] || ""}
+              onChange={(text) => setAnswers((prev) => ({ ...prev, [q]: text }))}
+              onAppend={(text) =>
+                setAnswers((prev) => ({ ...prev, [q]: prev[q]?.trim() ? `${prev[q].trimEnd()} ${text}` : text }))
+              }
+              onVoiceBusyChange={setVoiceBusy}
               placeholder="Например: со вчерашнего вечера"
-              className="w-full min-h-[52px] rounded-2xl border-2 border-slate-300 px-4 text-lg focus:outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-600/30"
             />
           </div>
           {errorBox}
           <div className="flex flex-col sm:flex-row gap-3">
             <button
               type="button"
+              disabled={voiceBusy}
               onClick={() => goNext()}
-              className="min-h-[56px] px-8 rounded-2xl bg-teal-700 text-white text-lg font-bold hover:bg-teal-800 focus:outline-none focus-visible:ring-4 focus-visible:ring-teal-300"
+              className="min-h-[56px] px-8 rounded-2xl bg-teal-700 text-white text-lg font-bold hover:bg-teal-800 disabled:opacity-50 focus:outline-none focus-visible:ring-4 focus-visible:ring-teal-300"
             >
-              {qIndex + 1 < questions.length ? "Далее" : "Получить разбор"}
+              {editingAnswer ? "Сохранить ответ" : qIndex + 1 < questions.length ? "Далее" : "Проверить ответы"}
             </button>
             <button
               type="button"
+              disabled={voiceBusy}
               onClick={() => goNext("")}
-              className="min-h-[48px] px-5 rounded-2xl text-base font-semibold text-slate-700 hover:bg-slate-100"
+              className="min-h-[48px] px-5 rounded-2xl text-base font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
             >
-              Пропустить вопрос
+              {editingAnswer ? "Оставить без ответа" : "Пропустить вопрос"}
             </button>
           </div>
+          <button
+            type="button"
+            onClick={onSos}
+            className="self-start min-h-[44px] text-base font-semibold text-red-700 underline underline-offset-4"
+          >
+            Стало резко хуже? Позвонить 103
+          </button>
+        </section>
+      </div>
+    );
+  }
+
+  // ---------- ШАГ 3. Проверка ответов перед разбором ----------
+  if (stage === "review") {
+    return (
+      <div ref={topRef} className="max-w-2xl mx-auto scroll-mt-24">
+        <section className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-8 flex flex-col gap-5">
+          <button
+            type="button"
+            onClick={() => {
+              setQIndex(questions.length - 1);
+              setErrorMsg(null);
+              setStage("interview");
+            }}
+            className="self-start min-h-[44px] -ml-2 px-2 inline-flex items-center gap-1 text-base font-semibold text-teal-700 hover:text-teal-900"
+          >
+            <ChevronLeftIcon className="w-5 h-5" />
+            Назад
+          </button>
+          {subject === "other" && <OtherPersonBadge />}
+          <div className="space-y-2">
+            <h1
+              ref={headingRef}
+              tabIndex={-1}
+              className="text-2xl sm:text-3xl font-bold leading-snug text-slate-900 focus:outline-none"
+            >
+              Ваши ответы
+            </h1>
+            <p className="text-base text-slate-600">Проверьте, всё ли верно. Любой ответ можно изменить.</p>
+          </div>
+          <ol className="divide-y divide-slate-200 border-y border-slate-200">
+            {questions.map((question, i) => {
+              const answer = (answers[question] || "").trim();
+              return (
+                <li key={i} className="py-4 flex flex-col gap-1.5">
+                  <p className="text-base font-semibold text-slate-700">{question}</p>
+                  {answer ? (
+                    <p className="text-lg text-slate-900 whitespace-pre-line break-words">{answer}</p>
+                  ) : (
+                    <p className="text-lg text-slate-500">Без ответа</p>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => editAnswer(i)}
+                    aria-label={`${answer ? "Изменить ответ" : "Ответить"}: ${question}`}
+                    className="self-start min-h-[44px] -ml-2 px-2 rounded-xl text-base font-semibold text-teal-700 hover:text-teal-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+                  >
+                    {answer ? "Изменить" : "Ответить"}
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+          {errorBox}
+          <button
+            type="button"
+            onClick={() => void runConsilium(answers)}
+            className="sm:self-start min-h-[56px] px-8 rounded-2xl bg-teal-700 text-white text-lg font-bold hover:bg-teal-800 focus:outline-none focus-visible:ring-4 focus-visible:ring-teal-300"
+          >
+            Получить разбор
+          </button>
           <button
             type="button"
             onClick={onSos}

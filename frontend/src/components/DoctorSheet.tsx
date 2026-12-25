@@ -133,7 +133,7 @@ export function DoctorSheet({
               {ccAnswers.map((a, idx) => (
                 <div key={idx} className="break-inside-avoid">
                   <dt className="text-slate-500">{a.question}</dt>
-                  <dd className="text-slate-900 font-medium">{a.answer}</dd>
+                  <dd className="text-slate-900 font-medium whitespace-pre-line break-words">{a.answer}</dd>
                 </div>
               ))}
             </dl>

@@ -19,8 +19,8 @@ export interface ConsultDraft {
   savedAt: number;
   complaints: string;
   subject: "self" | "other";
-  /** «loading» не сохраняем: после перезагрузки запрос уже не идёт, возвращаем к вопросам */
-  stage: "input" | "interview" | "result";
+  /** «loading» не сохраняем: после перезагрузки запрос уже не идёт, возвращаем к ответам */
+  stage: "input" | "interview" | "review" | "result";
   questions: string[];
   answers: Record<string, string>;
   qIndex: number;

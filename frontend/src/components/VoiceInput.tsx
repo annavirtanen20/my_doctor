@@ -5,13 +5,19 @@ import { apiErrorMessage, apiFetch } from "@/lib/api";
 import { MicIcon, StopIcon } from "@/components/Icons";
 
 /*
- * Голосовой ввод жалобы: кнопка микрофона в правом нижнем углу поля.
+ * Голосовой ввод жалобы и ответов на вопросы: кнопка микрофона в правом нижнем углу поля.
  * Нажали — пишем, нажали ещё раз — запись уходит на наш сервер, он возвращает текст.
  * Распознаём у себя (Whisper), запись нигде не сохраняется и в сторонние сервисы не уходит.
  */
 
 const MAX_SECONDS = 120;
 const MIME_CANDIDATES = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
+
+// Меньше этого запись пустая: доли секунды или тишина
+const MIN_BYTES = 1000;
+// Полная тишина (микрофон выключен или не передаёт звук) сжимается до ~230 байт в секунду,
+// любой настоящий звук, даже очень тихий, занимает в десятки раз больше
+const SILENCE_BYTES_PER_SEC = 300;
 
 type State = "idle" | "recording" | "transcribing";
 
@@ -33,10 +39,15 @@ function fmt(sec: number): string {
 export function VoiceInputButton({
   onText,
   onError,
+  onBusyChange,
+  label = "Надиктовать жалобу голосом",
   disabled,
 }: {
   onText: (text: string) => void;
   onError: (message: string | null) => void;
+  /** Идёт запись или распознавание */
+  onBusyChange?: (busy: boolean) => void;
+  label?: string;
   disabled?: boolean;
 }) {
   const [supported, setSupported] = useState(false);
@@ -49,6 +60,7 @@ export function VoiceInputButton({
   const cancelledRef = useRef(false);
 
   useEffect(() => {
+    cancelledRef.current = false;
     setSupported(typeof window !== "undefined" && !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined");
     return () => {
       cancelledRef.current = true;
@@ -56,6 +68,11 @@ export function VoiceInputButton({
       if (timerRef.current) clearInterval(timerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    onBusyChange?.(state !== "idle");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state]);
 
   function stopTracks() {
     streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -70,7 +87,7 @@ export function VoiceInputButton({
       const res = await apiFetch<{ text: string }>("/speech/transcribe", { method: "POST", body: fd });
       if (!cancelledRef.current && res.text) onText(res.text);
     } catch (err) {
-      onError(apiErrorMessage(err, "Не получилось распознать запись. Попробуйте ещё раз или напишите текстом."));
+      if (!cancelledRef.current) onError(apiErrorMessage(err, "Не получилось распознать запись. Попробуйте ещё раз или напишите текстом."));
     } finally {
       if (!cancelledRef.current) setState("idle");
     }
@@ -79,7 +96,7 @@ export function VoiceInputButton({
   async function start() {
     onError(null);
     if (!window.isSecureContext) {
-      onError("Микрофон в браузере работает только на защищённом сайте (https). Напишите жалобу текстом.");
+      onError("Микрофон в браузере работает только на защищённом сайте (https). Напишите текстом.");
       return;
     }
     let stream: MediaStream;
@@ -92,6 +109,11 @@ export function VoiceInputButton({
           ? "Нет доступа к микрофону. Разрешите его в настройках браузера для этого сайта."
           : "Не нашли микрофон. Проверьте, что он подключён, или напишите текстом."
       );
+      return;
+    }
+    // Пока браузер спрашивал разрешение, поле могли закрыть: микрофон не оставляем включённым
+    if (cancelledRef.current) {
+      stream.getTracks().forEach((t) => t.stop());
       return;
     }
     streamRef.current = stream;
@@ -107,13 +129,19 @@ export function VoiceInputButton({
       const blob = new Blob(chunksRef.current, { type });
       chunksRef.current = [];
       if (cancelledRef.current) return;
-      if (blob.size < 1000) {
+      const recordedSec = (Date.now() - startedAt) / 1000;
+      if (blob.size < Math.max(MIN_BYTES, recordedSec * SILENCE_BYTES_PER_SEC)) {
         setState("idle");
-        onError("Запись слишком короткая. Нажмите на микрофон, скажите, что беспокоит, и нажмите ещё раз.");
+        onError(
+          recordedSec < 1
+            ? "Запись слишком короткая. Нажмите на микрофон, говорите, а когда закончите, нажмите ещё раз."
+            : "Микрофон включился, но звука не слышно. Проверьте, что он не выключен и что в браузере выбран нужный микрофон, или напишите текстом."
+        );
         return;
       }
       void send(blob, type);
     };
+    const startedAt = Date.now();
     rec.start();
     setSeconds(0);
     setState("recording");
@@ -147,7 +175,7 @@ export function VoiceInputButton({
         type="button"
         disabled={(disabled && !recording) || busy}
         onClick={recording ? stop : start}
-        aria-label={recording ? "Остановить запись и распознать" : "Надиктовать жалобу голосом"}
+        aria-label={recording ? "Остановить запись и распознать" : label}
         aria-pressed={recording}
         title={recording ? "Остановить запись" : "Надиктовать голосом"}
         className={`w-11 h-11 shrink-0 rounded-full inline-flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:opacity-40 ${
